@@ -23,6 +23,12 @@ func log(_ message: String) {
         if fm.fileExists(atPath: url.path) {
             if let attrs = try? fm.attributesOfItem(atPath: url.path),
                let size = attrs[.size] as? NSNumber, size.intValue > 300_000 {
+                // 轮转：旧文件改名为 .log.1 保留，再重新开始写当前日志
+                let rotated = url.appendingPathExtension("1")
+                try? fm.removeItem(at: rotated)
+                if (try? fm.moveItem(at: url, to: rotated)) == nil {
+                    try? fm.removeItem(at: url)
+                }
                 try? data.write(to: url)
                 return
             }

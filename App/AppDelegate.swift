@@ -15,6 +15,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     let launchAgentLabel = "com.usagewidgets.app"
+    /// 当前进程是否由 LaunchAgent 拉起
+    private var isManagedByLaunchd: Bool { CommandLine.arguments.contains("--launchd") }
     var launchAgentURL: URL {
         AppPaths.home.appendingPathComponent("Library/LaunchAgents/\(launchAgentLabel).plist")
     }
@@ -322,19 +324,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 log("autostart write failed: \(error.localizedDescription)")
                 return
             }
-            runLaunchctl(["bootout", "gui/\(uid)", launchAgentURL.path])
-            if runLaunchctl(["bootstrap", "gui/\(uid)", launchAgentURL.path]) {
-                log("autostart enabled exe=\(exe)")
-            } else {
-                log("autostart bootstrap failed exe=\(exe)")
-                let alert = NSAlert()
-                alert.messageText = "开启开机启动失败"
-                alert.informativeText = "无法加载 LaunchAgent（launchctl bootstrap 失败）。配置已写入 \(launchAgentURL.path)，下次登录时可能仍会生效。"
-                alert.runModal()
+            if !isManagedByLaunchd {
+                runLaunchctl(["bootout", "gui/\(uid)", launchAgentURL.path])
             }
+            // 不再在当前会话立即 bootstrap：bootstrap 配合 RunAtLoad 会马上拉起
+            // 带 --launchd 的新实例并终止当前进程，表现为界面闪断重启。
+            // 写入 ~/Library/LaunchAgents 的 plist 会在下次登录时由 launchd 自动加载。
+            _ = runLaunchctl(["enable", "gui/\(uid)/\(launchAgentLabel)"])
+            log("autostart enabled (takes effect at next login) exe=\(exe)")
         } else {
-            runLaunchctl(["bootout", "gui/\(uid)", launchAgentURL.path])
+            // 先删除 plist，避免当前进程由 launchd 托管时被 bootout 直接终止而来不及删除
             try? fm.removeItem(at: launchAgentURL)
+            // 仅释放当前会话残留的已加载任务；由 launchd 拉起的实例跳过 bootout，避免取消开机启动时把 App 自己杀掉
+            if !isManagedByLaunchd {
+                runLaunchctl(["bootout", "gui/\(uid)", launchAgentURL.path])
+            }
             log("autostart disabled")
         }
     }

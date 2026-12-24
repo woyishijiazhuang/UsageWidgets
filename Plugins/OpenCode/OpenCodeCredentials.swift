@@ -48,6 +48,7 @@ enum OpenCodeCredentials {
             } else {
                 try fm.moveItem(at: tmp, to: url)
             }
+            invalidateCredentialSourceCache()
             return true
         } catch {
             log("save user config failed: \(error.localizedDescription)")
@@ -117,10 +118,36 @@ enum OpenCodeCredentials {
         return nil
     }
 
+    private static let credentialSourceLock = NSLock()
+    private static var credentialSourceCache: (value: Bool, expiresAt: Date)?
+
+    static func invalidateCredentialSourceCache() {
+        credentialSourceLock.lock()
+        credentialSourceCache = nil
+        credentialSourceLock.unlock()
+    }
+
     /// 主线程可安全调用的轻量检查：只看是否存在手动 API Key 或候选 DB 文件，不打开 SQLite。
+    /// 结果缓存 30 秒，避免每 5 分钟刷新时在主线程重复读配置文件/列目录。
     static func hasCredentialSource() -> Bool {
-        if loadUserConfig().apiKey != nil { return true }
-        return !candidateOpenCodeDBs().isEmpty
+        credentialSourceLock.lock()
+        if let cache = credentialSourceCache, cache.expiresAt > Date() {
+            let value = cache.value
+            credentialSourceLock.unlock()
+            return value
+        }
+        credentialSourceLock.unlock()
+
+        let value: Bool
+        if loadUserConfig().apiKey != nil {
+            value = true
+        } else {
+            value = !candidateOpenCodeDBs().isEmpty
+        }
+        credentialSourceLock.lock()
+        credentialSourceCache = (value, Date().addingTimeInterval(30))
+        credentialSourceLock.unlock()
+        return value
     }
 
     static func resolveCredential() -> ResolvedCredential? {

@@ -10,6 +10,8 @@ struct PeripheralDevice: Codable {
     var voltageMV: Int?
     var sleeping: Bool
     var readingAt: Date?
+    /// 读取失败原因（如被独占、休眠或未响应）；nil 表示读取正常
+    var errorNote: String? = nil
 }
 
 /// 外设电量插件的完整快照

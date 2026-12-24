@@ -82,7 +82,14 @@ case "${1:-install}" in
         echo "==> 开机自启: ${0} autostart（在桌面卡片上右键 → 退出 可临时关闭）"
         ;;
     autostart)
-        [ -d "$DEST" ] || build_and_install
+        if [ ! -d "$DEST" ]; then
+            # 只构建并拷贝，不先 open，避免随后 bootstrap 时短时间出现两个实例
+            ./build.sh
+            mkdir -p "$HOME/Applications"
+            stop_running
+            rm -rf "$DEST"
+            cp -R dist/UsageWidgets.app "$DEST"
+        fi
         write_launch_agent
         launchctl bootout "gui/$UID_NUM" "$LA" 2>/dev/null || true
         launchctl bootstrap "gui/$UID_NUM" "$LA"

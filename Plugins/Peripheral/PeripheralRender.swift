@@ -48,11 +48,11 @@ extension PeripheralPlugin {
         if state.errorText != nil {
             return ("更新失败（\(state.errorBrief ?? "未知错误")）· 上次 \(t)", p.warn)
         }
-        if state.stale {
-            return ("超过 15 分钟未更新 · \(t)", p.warn)
-        }
         if state.loading {
             return ("正在刷新…", p.tertiaryText)
+        }
+        if state.stale {
+            return ("超过 15 分钟未更新 · \(t)", p.warn)
         }
         return ("更新于 \(t)", p.tertiaryText)
     }
@@ -60,6 +60,7 @@ extension PeripheralPlugin {
     /// 电量条颜色：充电绿、低电量警示、正常用强调色
     private func barColor(_ device: PeripheralDevice, palette p: Palette) -> NSColor {
         guard let pct = device.percent else { return p.tertiaryText }
+        if device.errorNote != nil { return p.tertiaryText }
         if !device.sleeping && device.charging { return p.okDot }
         if pct <= 15 { return p.danger }
         if pct <= 30 { return p.warn }
@@ -69,7 +70,7 @@ extension PeripheralPlugin {
     /// 百分比文字颜色：主数字用前景色，低电量/充电才用状态色
     private func percentColor(_ device: PeripheralDevice, palette p: Palette) -> NSColor {
         guard let pct = device.percent else { return p.tertiaryText }
-        if device.sleeping { return p.secondaryText }
+        if device.sleeping || device.errorNote != nil { return p.secondaryText }
         if device.charging { return p.okDot }
         if pct <= 15 { return p.danger }
         if pct <= 30 { return p.warn }
@@ -81,6 +82,12 @@ extension PeripheralPlugin {
     }
 
     private func detailText(_ device: PeripheralDevice) -> String {
+        if let note = device.errorNote {
+            if let pct = device.percent, let at = device.readingAt {
+                return "\(note) · 上次 \(pct)%（\(peripheralClock(at))）"
+            }
+            return note
+        }
         if device.sleeping {
             if let pct = device.percent, let at = device.readingAt {
                 return "休眠 · 上次 \(pct)%（\(peripheralClock(at))）"
@@ -108,11 +115,11 @@ extension PeripheralPlugin {
         let fill = NSBezierPath(roundedRect: NSRect(x: x, y: y, width: fillW, height: height),
                                 xRadius: height / 2, yRadius: height / 2)
         let color = barColor(device, palette: p)
-        (device.sleeping ? color.withAlphaComponent(0.45) : color).setFill()
+        ((device.sleeping || device.errorNote != nil) ? color.withAlphaComponent(0.45) : color).setFill()
         fill.fill()
     }
 
-    private func drawHeader(title: String, state: PluginRenderState, view: WidgetView,
+    private func drawHeader(title: String, view: WidgetView,
                             palette p: Palette, dotColor: NSColor, pad: CGFloat,
                             titleSize: CGFloat, rightText: String? = nil, rightFontSize: CGFloat = 11) {
         let W = view.bounds.width
@@ -269,7 +276,7 @@ extension PeripheralPlugin {
 
         let dot = view.statusDotColor(palette: p, loading: false, errorText: state.errorText,
                                       hasSnapshot: true, stale: state.stale)
-        drawHeader(title: "外设电量", state: state, view: view, palette: p,
+        drawHeader(title: "外设电量", view: view, palette: p,
                    dotColor: dot, pad: pad, titleSize: view.layoutSize == .small ? 12 : 13)
         view.drawCentered("未检测到受支持的外设", y: H / 2 - 16,
                           font: .systemFont(ofSize: 13, weight: .medium), color: p.primaryText, width: W)

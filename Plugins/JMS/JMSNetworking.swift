@@ -20,6 +20,9 @@ enum JMSNetworking {
         return Usage(limitBytes: limit, usedBytes: used, resetDay: Int(day), fetchedAt: Date())
     }
 
+    /// 整轮重试的总预算：避免最坏 3 域名 × 2 代理 × 9s 让卡片长时间停在加载态
+    static let totalRetryBudget: TimeInterval = 15
+
     /// 依次尝试：系统代理 + 主域名 → 可选配置的回退代理 + 主域名 → 备用域名。
     static func fetchUsage(config: JMSConfig, completion: @escaping (Result<Usage, Error>) -> Void) {
         var hosts = ["justmysocks6.net", "justmysocks5.net", "justmysocks.net"]
@@ -44,6 +47,8 @@ enum JMSNetworking {
             return c.url
         }
 
+        let deadline = Date().addingTimeInterval(totalRetryBudget)
+
         func attempt(hostIndex: Int, proxyIndex: Int, lastError: Error?) {
             if hostIndex >= hosts.count {
                 completion(.failure(lastError ?? JMSFetchError.badPayload))
@@ -53,13 +58,19 @@ enum JMSNetworking {
                 attempt(hostIndex: hostIndex + 1, proxyIndex: 0, lastError: lastError)
                 return
             }
+            let remaining = deadline.timeIntervalSinceNow
+            guard remaining > 0.3 else {
+                log("fetch budget exhausted host=\(hosts[hostIndex]) after \(Int(totalRetryBudget))s")
+                completion(.failure(lastError ?? URLError(.timedOut)))
+                return
+            }
             guard let url = makeURL(host: hosts[hostIndex]), NetworkSecurity.isAllowedEndpointURL(url) else {
                 attempt(hostIndex: hostIndex + 1, proxyIndex: 0, lastError: JMSFetchError.badPayload)
                 return
             }
             let cfg = URLSessionConfiguration.ephemeral
-            cfg.timeoutIntervalForRequest = 9
-            cfg.timeoutIntervalForResource = 12
+            cfg.timeoutIntervalForRequest = min(9, remaining)
+            cfg.timeoutIntervalForResource = min(12, max(1, remaining))
             cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
             cfg.urlCache = nil
             NetworkSecurity.applyProxy(proxies[proxyIndex], to: cfg)

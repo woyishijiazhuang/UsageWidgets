@@ -13,6 +13,7 @@ swiftc -O -swift-version 5 \
     Plugins/OpenCode/OpenCodeModels.swift \
     Plugins/OpenCode/OpenCodeForecast.swift \
     Plugins/OpenCode/OpenCodeNetworking.swift \
+    Core/Formatting.swift \
     Plugins/JMS/JMSModels.swift \
     Plugins/JMS/JMSAccount.swift \
     Plugins/JMS/JMSNetworking.swift \

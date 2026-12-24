@@ -45,8 +45,8 @@ enum HIDBatteryReader {
                     voltageMV: reading.millivolts, sleeping: false, readingAt: Date()))
             case .failure(let error):
                 if isPermissionError(error) { permissionDenied = true; permissionError = error }
-                devices.append(sleepingDevice(
-                    id: atkID, name: "ATK 蜻蜓 A9", kind: "鼠标", previous: previous[atkID]))
+                devices.append(failedDevice(
+                    id: atkID, name: "ATK 蜻蜓 A9", kind: "鼠标", error: error, previous: previous[atkID]))
             }
         }
 
@@ -62,8 +62,8 @@ enum HIDBatteryReader {
                     voltageMV: nil, sleeping: false, readingAt: Date()))
             case .failure(let error):
                 if isPermissionError(error) { permissionDenied = true; permissionError = error }
-                devices.append(sleepingDevice(
-                    id: mchoseID, name: "迈从 G75 Pro", kind: "键盘", previous: previous[mchoseID]))
+                devices.append(failedDevice(
+                    id: mchoseID, name: "迈从 G75 Pro", kind: "键盘", error: error, previous: previous[mchoseID]))
             }
         }
 
@@ -78,15 +78,30 @@ enum HIDBatteryReader {
         return false
     }
 
-    private static func sleepingDevice(id: String, name: String, kind: String,
-                                       previous: PeripheralDevice?) -> PeripheralDevice {
+    private static func failureNote(_ error: Error) -> String {
+        guard let err = error as? PeripheralReadError else { return "读取失败" }
+        switch err {
+        case .inputMonitoring:
+            return "需要输入监控权限"
+        case .exclusiveAccess:
+            return "被其他程序占用"
+        case .openFailed:
+            return "无法打开设备"
+        case .sendFailed(let code):
+            return code == kIOReturnTimeout ? "休眠或未响应" : "查询失败"
+        }
+    }
+
+    private static func failedDevice(id: String, name: String, kind: String, error: Error,
+                                     previous: PeripheralDevice?) -> PeripheralDevice {
         PeripheralDevice(
             id: id, name: name, kind: kind,
             percent: previous?.percent,
             charging: previous?.charging ?? false,
             voltageMV: previous?.voltageMV,
-            sleeping: true,
-            readingAt: previous?.readingAt)
+            sleeping: false,
+            readingAt: previous?.readingAt,
+            errorNote: failureNote(error))
     }
 
     // MARK: ATK A9 (Compx 17-byte)
@@ -178,6 +193,7 @@ enum HIDBatteryReader {
         ] as CFDictionary)
         let openRes = IOHIDManagerOpen(manager, IOOptionBits(kIOHIDOptionsTypeNone))
         if openRes != kIOReturnSuccess {
+            IOHIDManagerClose(manager, IOOptionBits(kIOHIDOptionsTypeNone))
             if openRes == kIOReturnNotPermitted { return .failure(PeripheralReadError.inputMonitoring) }
             return .failure(PeripheralReadError.openFailed("HID 管理器", openRes))
         }

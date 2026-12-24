@@ -20,6 +20,8 @@ if !others.isEmpty {
         usleep(200_000)
     } else {
         // 手动再次打开（Finder / open 同样以 PID 1 为父进程）：保持单实例
+        log("second launch ignored; existing pid=\(others[0].processIdentifier)")
+        usleep(20_000)
         exit(0)
     }
 }

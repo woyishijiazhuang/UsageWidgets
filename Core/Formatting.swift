@@ -23,7 +23,8 @@ private let clockFormatter: DateFormatter = {
 }()
 
 func percentText(_ v: Double) -> String {
-    "\(Int(v.rounded()))%"
+    let clamped = v.isFinite ? min(max(v, 0), 99999) : 0
+    return "\(Int(clamped.rounded()))%"
 }
 
 func shortDate(_ date: Date) -> String {
@@ -45,21 +46,6 @@ func shortResetText(for meter: Meter, now: Date = Date()) -> String {
     if sec < 3600 { return "\(max(1, Int(sec / 60))) 分钟后重置" }
     if sec < 86400 { return "\(Int(sec / 3600)) 小时后重置" }
     return "\(Int(sec / 86400)) 天后重置"
-}
-
-func longResetText(for meter: Meter, now: Date = Date()) -> String {
-    if meter.limited { return "已达限额" }
-    let sec = meter.resetsAt.timeIntervalSince(now)
-    if sec <= 0 { return "即将重置" }
-    if sec < 3600 { return "\(max(1, Int(sec / 60))) 分钟后重置" }
-    if sec < 86400 {
-        let h = Int(sec / 3600)
-        let m = Int(sec.truncatingRemainder(dividingBy: 3600) / 60)
-        return m > 0 ? "\(h) 小时 \(m) 分后重置" : "\(h) 小时后重置"
-    }
-    let d = Int(sec / 86400)
-    let h = Int(sec.truncatingRemainder(dividingBy: 86400) / 3600)
-    return h > 0 ? "\(d) 天 \(h) 小时后重置" : "\(d) 天后重置"
 }
 
 /// 数据超过 15 分钟没更新时提示

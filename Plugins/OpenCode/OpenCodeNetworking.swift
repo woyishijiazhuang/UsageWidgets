@@ -131,7 +131,7 @@ enum OpenCodeNetworking {
               let resetsStr = d["resetsAt"] as? String,
               let resets = parseISO(resetsStr) else { return nil }
         let percent = n.doubleValue
-        guard percent.isFinite else { return nil }
+        guard percent.isFinite, percent >= 0, percent <= 1_000_000 else { return nil }
         let status = d["status"] as? String ?? "ok"
         return Meter(percent: percent, limited: status == "rate-limited" || percent >= 100, resetsAt: resets)
     }

@@ -7,10 +7,16 @@ final class ClosureBox: NSObject {
 
 /// 一个小组件插件的宿主窗口控制器：窗口、玻璃、吸附、位置/尺寸、缓存、刷新和右键菜单都在这里。
 final class WidgetController: NSObject {
+    /// 网格吸附步距与默认槽位步距分开命名：两者都是 180 的倍数，但含义不同
+    static let snapGridPitch: CGFloat = 180
+    static let defaultSlotPitch: CGFloat = WidgetSize.large.width + 16
+
     let plugin: WidgetPlugin
     weak var appDelegate: AppDelegate?
     let defaults = UserDefaults.standard
     let slotIndex: Int
+    /// 屏幕暂时不可用时只把窗口停到主屏，不覆盖已保存的原位置
+    private var parkedForMissingScreen = false
 
     var window: NSWindow!
     var view: WidgetView!
@@ -187,6 +193,8 @@ final class WidgetController: NSObject {
             return
         }
         loading = true
+        errorText = nil
+        errorBrief = nil
         view.needsDisplay = true
         let previous = cache?.payload
         plugin.fetch(previousPayload: previous) { [weak self] result in
@@ -246,13 +254,39 @@ final class WidgetController: NSObject {
         view?.resetDragState()
     }
 
+    private func isFrameOnVisibleScreen(_ frame: NSRect) -> Bool {
+        NSScreen.screens.contains { $0.visibleFrame.insetBy(dx: -40, dy: -40).intersects(frame) }
+    }
+
+    func savedPosition() -> NSPoint? {
+        guard let xs = defaults.object(forKey: "plugin.\(plugin.id).originX") as? Double,
+              let ys = defaults.object(forKey: "plugin.\(plugin.id).originY") as? Double else { return nil }
+        return NSPoint(x: xs, y: ys)
+    }
+
     func ensureVisiblePosition() {
         guard window != nil else { return }
         cancelDragPreview()
+        // 优先按已保存位置恢复：副屏断开期间保留原坐标，副屏回来后卡片能回到原处
+        if let saved = savedPosition() {
+            let savedFrame = NSRect(origin: saved, size: NSSize(width: W, height: H))
+            if isFrameOnVisibleScreen(savedFrame) {
+                let snapped = snappedOrigin(saved)
+                if window.frame.origin != snapped { window.setFrameOrigin(snapped) }
+                if snapped != saved { savePosition(snapped) }
+                return
+            }
+            parkedForMissingScreen = true
+            let current = window.frame.origin
+            let frame = NSRect(origin: current, size: NSSize(width: W, height: H))
+            if !isFrameOnVisibleScreen(frame) {
+                positionDefault(save: false)
+            }
+            return
+        }
         let current = window.frame.origin
         let frame = NSRect(origin: current, size: NSSize(width: W, height: H))
-        let visible = NSScreen.screens.contains { $0.visibleFrame.insetBy(dx: -40, dy: -40).intersects(frame) }
-        if visible {
+        if isFrameOnVisibleScreen(frame) {
             let snapped = snappedOrigin(current)
             if snapped != current {
                 window.setFrameOrigin(snapped)
@@ -277,40 +311,47 @@ final class WidgetController: NSObject {
     }
 
     func restorePosition() {
-        let keyX = "plugin.\(plugin.id).originX"
-        let keyY = "plugin.\(plugin.id).originY"
-        if let xs = defaults.object(forKey: keyX) as? Double,
-           let ys = defaults.object(forKey: keyY) as? Double {
-            let p = NSPoint(x: xs, y: ys)
+        if let p = savedPosition() {
             let frame = NSRect(origin: p, size: NSSize(width: W, height: H))
-            let visible = NSScreen.screens.contains { $0.visibleFrame.insetBy(dx: -40, dy: -40).intersects(frame) }
-            if visible {
+            if isFrameOnVisibleScreen(frame) {
                 let snapped = snappedOrigin(p)
                 window.setFrameOrigin(snapped)
                 savePosition(snapped)
-                return
+            } else {
+                // 启动时所在屏幕未连接：先停到主屏默认位置，但保留原坐标等待屏幕回来
+                positionDefault(save: false)
             }
+            return
         }
         positionDefault()
     }
 
-    func positionDefault() {
+    func positionDefault(save: Bool = true) {
         cancelSnapAnimation()
         guard let screen = NSScreen.main ?? NSScreen.screens.first else { return }
         let vf = screen.visibleFrame
         // 固定槽位步距，避免不同宽度的插件（344 与 164）用各自宽度计算时落到同一位置
-        let pitch = WidgetSize.large.width + 16
-        let x = vf.maxX - W - 16 - CGFloat(slotIndex) * pitch
-        window.setFrameOrigin(NSPoint(x: max(vf.minX + 16, x), y: vf.maxY - H - 16))
-        saveCurrentPosition()
+        let candidate = NSPoint(
+            x: max(vf.minX + 16, vf.maxX - W - 16 - CGFloat(slotIndex) * Self.defaultSlotPitch),
+            y: vf.maxY - H - 16
+        )
+        let origin = snappedOrigin(candidate)
+        window.setFrameOrigin(origin)
+        if save {
+            savePosition(origin)
+        } else {
+            parkedForMissingScreen = true
+        }
     }
 
     func saveCurrentPosition() {
-        guard let origin = window?.frame.origin else { return }
+        // 屏幕暂时不可用期间停靠的临时位置不写回，避免覆盖原坐标
+        guard !parkedForMissingScreen, let origin = window?.frame.origin else { return }
         savePosition(origin)
     }
 
     func savePosition(_ origin: NSPoint) {
+        parkedForMissingScreen = false
         defaults.set(Double(origin.x), forKey: "plugin.\(plugin.id).originX")
         defaults.set(Double(origin.y), forKey: "plugin.\(plugin.id).originY")
     }
@@ -334,7 +375,7 @@ final class WidgetController: NSObject {
         let maxY = vf.maxY - H - margin
 
         if appDelegate?.gridSnapEnabled ?? true {
-            let pitch: CGFloat = 180
+            let pitch = Self.snapGridPitch
             origin.x = round((origin.x - minX) / pitch) * pitch + minX
             let row = round((maxY - origin.y) / pitch)
             origin.y = maxY - row * pitch

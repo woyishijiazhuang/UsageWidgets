@@ -98,6 +98,14 @@ private func testForecast() {
     check(approx(nan.current, 0), "non-finite percent is clamped to zero")
     check(!nan.available, "non-finite percent has no forecast")
 
+    // 极端百分比：预测值必须收敛为有限数，避免渲染/格式化崩溃
+    let huge = OpenCodeForecast.buildForecast(
+        meter: Meter(percent: .greatestFiniteMagnitude, limited: false, resetsAt: reset),
+        days: [],
+        now: twoDays
+    )
+    check(huge.projected.isFinite, "huge percent projection stays finite")
+
     // 历史日花费参与实际曲线
     let days = [
         DayCost(date: OpenCodeForecast.utcDayKey(start), cost: 1),
@@ -222,6 +230,20 @@ private func testOpenCodeParsing() {
         "percent": 10.0,
         "resetsAt": "not a date",
     ]) == nil, "meter bad resetsAt rejected")
+    check(OpenCodeNetworking.parseMeter([
+        "percent": 1e300,
+        "resetsAt": "2026-12-31T00:00:00Z",
+    ]) == nil, "meter absurd percent rejected")
+    check(OpenCodeNetworking.parseMeter([
+        "percent": -1.0,
+        "resetsAt": "2026-12-31T00:00:00Z",
+    ]) == nil, "meter negative percent rejected")
+
+    checkEqual(percentText(1e300), "99999%", "percentText clamps huge values")
+    checkEqual(percentText(.infinity), "0%", "percentText handles infinity")
+    checkEqual(percentText(.nan), "0%", "percentText handles nan")
+    checkEqual(percentText(-3), "0%", "percentText clamps negative values")
+    checkEqual(percentText(42.6), "43%", "percentText rounds normal values")
 
     let usageJSON = """
     {"usage":{

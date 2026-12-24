@@ -26,6 +26,9 @@ extension OpenCodePlugin {
         if state.errorText != nil {
             return ("更新失败（\(state.errorBrief ?? "未知错误")）· 上次 \(t)", p.warn)
         }
+        if state.loading {
+            return ("正在刷新…", p.tertiaryText)
+        }
         if state.stale {
             return ("已超过 15 分钟未更新 · \(t)", p.warn)
         }

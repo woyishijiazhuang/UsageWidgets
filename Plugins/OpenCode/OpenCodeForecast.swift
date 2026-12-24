@@ -46,8 +46,9 @@ enum OpenCodeForecast {
         let current = meter.percent.isFinite ? max(0, meter.percent) : 0
         let available = current > 0 && rawElapsed >= minimumForecastElapsedDays
         let dailyAvg = available ? current / elapsed : 0
-        let projected = available ? dailyAvg * totalDays : current
-        let exhaust: Date? = (available && projected >= 100 && dailyAvg > 0)
+        let rawProjected = available ? dailyAvg * totalDays : current
+        let projected = rawProjected.isFinite ? rawProjected : current
+        let exhaust: Date? = (available && projected >= 100 && dailyAvg > 0 && dailyAvg.isFinite)
             ? start.addingTimeInterval(100 / dailyAvg * 86400)
             : nil
 
