@@ -10,7 +10,7 @@ extension OpenCodePlugin {
         }
         let dot = view.statusDotColor(palette: p, loading: state.loading, errorText: state.errorText,
                                       hasSnapshot: true, stale: state.stale)
-        let forecast = buildForecast(meter: snap.usage.monthly, days: snap.days)
+        let forecast = OpenCodeForecast.buildForecast(meter: snap.usage.monthly, days: snap.days)
         switch view.layoutSize {
         case .small:
             drawSmall(snap, state: state, view: view, forecast: forecast, palette: p, dotColor: dot)
@@ -24,7 +24,7 @@ extension OpenCodePlugin {
     func freshnessInfo(for snap: UsageSnapshot, state: PluginRenderState, palette p: Palette) -> (text: String, color: NSColor) {
         let t = clockText(state.fetchedAt ?? snap.fetchedAt)
         if state.errorText != nil {
-            return ("更新失败 · 上次 \(t)", p.warn)
+            return ("更新失败（\(state.errorBrief ?? "未知错误")）· 上次 \(t)", p.warn)
         }
         if state.stale {
             return ("已超过 15 分钟未更新 · \(t)", p.warn)
@@ -60,18 +60,28 @@ extension OpenCodePlugin {
 
         let footer: String
         let footerColor: NSColor
-        if let exhaust = forecast.exhaustDate {
+        if state.errorText != nil {
+            footer = "更新失败 · \(state.errorBrief ?? "未知错误")"
+            footerColor = p.warn
+        } else if let exhaust = forecast.exhaustDate {
             footer = "预计 \(shortDate(exhaust)) 触顶"
             footerColor = p.chartGold
-        } else if forecast.current > 0 {
+        } else if forecast.available {
             footer = "月底预计 \(percentText(forecast.projected))"
             footerColor = p.secondaryText
+        } else if forecast.current > 0 {
+            footer = "数据积累中，暂不预估"
+            footerColor = p.tertiaryText
         } else {
             footer = "等待用量数据"
             footerColor = p.tertiaryText
         }
-        view.drawText(footer, at: NSPoint(x: pad, y: 137),
-                 font: .systemFont(ofSize: 11, weight: .medium), color: footerColor)
+        view.drawSingleLineTruncated(
+            footer,
+            in: NSRect(x: pad, y: 137, width: W - pad * 2, height: 16),
+            font: .systemFont(ofSize: 11, weight: .medium),
+            color: footerColor
+        )
     }
 
     func drawMedium(_ snap: UsageSnapshot, state: PluginRenderState, view: WidgetView, forecast: Forecast, palette p: Palette, dotColor: NSColor) {
@@ -96,7 +106,7 @@ extension OpenCodePlugin {
         view.drawText(percentText(snap.usage.monthly.percent), at: NSPoint(x: colX, y: 52),
                  font: bigFont, color: bigColor)
 
-        if forecast.current > 0 {
+        if forecast.available {
             view.drawText("日均 \(String(format: "%.1f%%", forecast.dailyAvg))", at: NSPoint(x: colX, y: 94),
                      font: .systemFont(ofSize: 11.5, weight: .regular), color: p.secondaryText)
             let forecastText: String
@@ -111,7 +121,8 @@ extension OpenCodePlugin {
             view.drawText(forecastText, at: NSPoint(x: colX, y: 112),
                      font: .systemFont(ofSize: 12, weight: .medium), color: forecastColor)
         } else {
-            view.drawText("暂无足够数据预估", at: NSPoint(x: colX, y: 100),
+            let hint = forecast.current > 0 ? "数据积累中，暂不预估" : "暂无足够数据预估"
+            view.drawText(hint, at: NSPoint(x: colX, y: 100),
                      font: .systemFont(ofSize: 11.5, weight: .regular), color: p.tertiaryText)
         }
         view.drawText("\(shortDate(snap.usage.monthly.resetsAt)) 重置", at: NSPoint(x: colX, y: 131),
@@ -172,7 +183,7 @@ extension OpenCodePlugin {
         // Sub lines
         view.drawText("Go 用量 · \(longDate(monthly.resetsAt))续费", at: NSPoint(x: pad, y: 67),
                  font: .systemFont(ofSize: 11.5, weight: .regular), color: p.secondaryText)
-        if forecast.current > 0 {
+        if forecast.available {
             let line: String
             let color: NSColor
             if let exhaust = forecast.exhaustDate {
@@ -185,7 +196,8 @@ extension OpenCodePlugin {
             view.drawText(line, at: NSPoint(x: pad, y: 84),
                      font: .systemFont(ofSize: 11.5, weight: .medium), color: color)
         } else {
-            view.drawText("暂无足够数据预估月底用量", at: NSPoint(x: pad, y: 84),
+            let hint = forecast.current > 0 ? "数据积累中，暂不预估月底用量" : "暂无足够数据预估月底用量"
+            view.drawText(hint, at: NSPoint(x: pad, y: 84),
                      font: .systemFont(ofSize: 11.5, weight: .regular), color: p.tertiaryText)
         }
 
@@ -200,14 +212,22 @@ extension OpenCodePlugin {
         let reset = forecast.resetAt
         let start = forecast.cycleStart
         let span = max(1, reset.timeIntervalSince(start))
-        let yMax = max(125.0, ceil(max(forecast.projected, 100.0) / 50.0) * 50.0)
+        let projectedValue = forecast.available ? forecast.projected : 0
+        let safeProjected = projectedValue.isFinite ? max(0, projectedValue) : 0
+        let rawMax = max(125.0, ceil(max(safeProjected, 100.0) / 50.0) * 50.0)
+        let targetTicks = 4.0
+        let rawStep = max(50.0, rawMax / targetTicks)
+        let stepCandidates: [Double] = [50, 100, 200, 250, 500, 1000, 2000, 5000, 10000]
+        let yStep = stepCandidates.first(where: { $0 >= rawStep }) ?? pow(10, ceil(log10(rawStep)))
+        let yMax = max(125.0, ceil(max(safeProjected, 100.0) / yStep) * yStep)
 
         func xFor(_ t: TimeInterval) -> CGFloat {
             let ratio = CGFloat((t - start.timeIntervalSince1970) / span)
             return chartLeft + min(max(ratio, 0), 1) * chartW
         }
         func yFor(_ v: Double) -> CGFloat {
-            let ratio = CGFloat(min(max(v, 0), yMax) / yMax)
+            let safeV = v.isFinite ? v : 0
+            let ratio = CGFloat(min(max(safeV, 0), yMax) / yMax)
             return chartBottom - ratio * chartH
         }
 
@@ -219,7 +239,7 @@ extension OpenCodePlugin {
             NSRect(x: chartLeft, y: y - 0.5, width: chartW, height: 1).fill()
             view.drawRightText("\(Int(tick))%", rightX: chartLeft - 7, y: y - 6,
                           font: .monospacedDigitSystemFont(ofSize: 10, weight: .regular), color: p.secondaryText)
-            tick += 50
+            tick += yStep
         }
         // 100% dashed limit line
         if yMax > 100 {
@@ -259,7 +279,7 @@ extension OpenCodePlugin {
         }
 
         // Projected area + line
-        if forecast.current > 0, let lastActual = forecast.actualPoints.last {
+        if forecast.available, let lastActual = forecast.actualPoints.last {
             let nowPt = NSPoint(x: xFor(lastActual.t), y: yFor(lastActual.v))
             let endPt = NSPoint(x: chartRight, y: yFor(forecast.projected))
             let pArea = NSBezierPath()
@@ -318,7 +338,8 @@ extension OpenCodePlugin {
         }
 
         // Footer: daily average + legend
-        view.drawText("日均 \(String(format: "%.1f%%", forecast.dailyAvg))", at: NSPoint(x: pad, y: 300),
+        let avgText = forecast.available ? "日均 \(String(format: "%.1f%%", forecast.dailyAvg))" : "日均 --"
+        view.drawText(avgText, at: NSPoint(x: pad, y: 300),
                  font: .systemFont(ofSize: 12, weight: .medium), color: p.secondaryText)
 
         let legendFont = NSFont.systemFont(ofSize: 10.5, weight: .regular)

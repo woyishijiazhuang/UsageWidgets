@@ -21,6 +21,8 @@ enum WidgetSize: String, CaseIterable {
 struct PluginRenderState {
     let snapshot: Data?
     let errorText: String?
+    /// 空间有限处显示的错误摘要（如 footer / 标题栏右侧）
+    let errorBrief: String?
     let loading: Bool
     let fetchedAt: Date?
     let stale: Bool

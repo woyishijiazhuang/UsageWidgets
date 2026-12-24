@@ -1,5 +1,11 @@
 import AppKit
 
+private func shortDeviceName(_ name: String) -> String {
+    let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return "设备" }
+    return trimmed.count <= 6 ? trimmed : String(trimmed.prefix(6)) + "…"
+}
+
 final class PeripheralPlugin: WidgetPlugin {
     override var id: String { "peripheral" }
     override var displayName: String { "外设电量" }
@@ -7,6 +13,18 @@ final class PeripheralPlugin: WidgetPlugin {
     override var defaultSize: WidgetSize { .medium }
     override var refreshInterval: TimeInterval { 300 }
     override var unconfiguredMessage: String { "未检测到受支持的无线外设" }
+
+    override func briefErrorText(_ error: Error) -> String {
+        if let err = error as? PeripheralReadError {
+            switch err {
+            case .inputMonitoring: return "需要输入监控权限"
+            case .exclusiveAccess(let name): return "\(shortDeviceName(name)) 被占用"
+            case .openFailed: return "无法打开设备"
+            case .sendFailed: return "外设未响应"
+            }
+        }
+        return super.briefErrorText(error)
+    }
 
     override func isConfigured() -> Bool { true }
 

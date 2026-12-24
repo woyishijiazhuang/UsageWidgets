@@ -2,13 +2,16 @@ import Foundation
 
 // MARK: - Logging
 
-let home = FileManager.default.homeDirectoryForCurrentUser
+enum AppPaths {
+    static let home = FileManager.default.homeDirectoryForCurrentUser
+}
+
 private let logQueue = DispatchQueue(label: "usagewidgets.log")
 private let logFormatter = ISO8601DateFormatter()
 
 func log(_ message: String) {
     let now = Date()
-    let url = home.appendingPathComponent("Library/Logs/UsageWidgets.log")
+    let url = AppPaths.home.appendingPathComponent("Library/Logs/UsageWidgets.log")
     logQueue.async {
         let line = "[\(logFormatter.string(from: now))] \(message)\n"
         guard let data = line.data(using: .utf8) else { return }

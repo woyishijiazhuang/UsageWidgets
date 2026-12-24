@@ -18,6 +18,8 @@ struct JMSConfig {
     let explicitPrefix: String?
     /// 原始订阅链接（用于设置弹窗回填）
     let urlString: String?
+    /// 可选的回退 HTTP/HTTPS 代理（如 "127.0.0.1:7897"），nil 表示仅使用系统代理
+    let proxy: String?
 }
 
 enum JMSFetchError: LocalizedError {

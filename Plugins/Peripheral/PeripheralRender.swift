@@ -46,7 +46,7 @@ extension PeripheralPlugin {
     private func freshness(state: PluginRenderState, palette p: Palette) -> (text: String, color: NSColor) {
         let t = state.fetchedAt.map(peripheralClock) ?? "--:--"
         if state.errorText != nil {
-            return ("更新失败 · 上次 \(t)", p.warn)
+            return ("更新失败（\(state.errorBrief ?? "未知错误")）· 上次 \(t)", p.warn)
         }
         if state.stale {
             return ("超过 15 分钟未更新 · \(t)", p.warn)
@@ -216,24 +216,42 @@ extension PeripheralPlugin {
                            font: .systemFont(ofSize: 11, weight: .regular), color: p.secondaryText)
 
         let devices = Array(snap.devices.prefix(4))
-        let rowTops: [CGFloat] = devices.count == 1 ? [122] : [44, 174]
-        for (i, device) in devices.enumerated() {
+        let count = devices.count
+        let rowTops: [CGFloat]
+        let compact = count >= 3
+        switch count {
+        case 1: rowTops = [122]
+        case 2: rowTops = [44, 174]
+        case 3: rowTops = [44, 126, 208]
+        default: rowTops = [42, 105, 168, 231]
+        }
+        let nameSize: CGFloat = compact ? 13.5 : 16
+        let pctSize: CGFloat = compact ? 22 : 36
+        let pctOffsetY: CGFloat = compact ? -4 : -10
+        let detailOffsetY: CGFloat = compact ? 20 : 25
+        let barOffsetY: CGFloat = compact ? 39 : 54
+        let barHeight: CGFloat = compact ? 6 : 9
+        let dividerOffsetY: CGFloat = count == 3 ? 64 : (count >= 4 ? 54 : 84)
+
+        for (i, device) in devices.enumerated() where i < rowTops.count {
             let y = rowTops[i]
-            let nameRect = NSRect(x: pad, y: y, width: W - pad * 2 - 92, height: 22)
+            let nameRect = NSRect(x: pad, y: y, width: W - pad * 2 - (compact ? 64 : 92), height: compact ? 18 : 22)
             view.drawSingleLineTruncated(device.name, in: nameRect,
-                                         font: .systemFont(ofSize: 16, weight: .semibold),
+                                         font: .systemFont(ofSize: nameSize, weight: .semibold),
                                          color: p.primaryText)
-            view.drawRightText(percentText(device), rightX: right, y: y - 10,
-                               font: .monospacedDigitSystemFont(ofSize: 36, weight: .bold),
+            view.drawRightText(percentText(device), rightX: right, y: y + pctOffsetY,
+                               font: .monospacedDigitSystemFont(ofSize: pctSize, weight: compact ? .semibold : .bold),
                                color: percentColor(device, palette: p))
-            view.drawText(detailText(device), at: NSPoint(x: pad, y: y + 25),
-                          font: .systemFont(ofSize: 12, weight: .regular), color: p.secondaryText)
-            drawBatteryBar(x: pad, y: y + 54, width: W - pad * 2, height: 9,
+            view.drawSingleLineTruncated(detailText(device),
+                                         in: NSRect(x: pad, y: y + detailOffsetY, width: W - pad * 2 - (compact ? 64 : 92), height: 16),
+                                         font: .systemFont(ofSize: compact ? 11 : 12, weight: .regular),
+                                         color: p.secondaryText)
+            drawBatteryBar(x: pad, y: y + barOffsetY, width: W - pad * 2, height: barHeight,
                            device: device, palette: p, view: view)
 
-            if i == 0, devices.count > 1 {
+            if i < count - 1 {
                 p.divider.setFill()
-                NSRect(x: pad, y: y + 84, width: W - pad * 2, height: 1).fill()
+                NSRect(x: pad, y: y + dividerOffsetY, width: W - pad * 2, height: 1).fill()
             }
         }
 
@@ -259,8 +277,9 @@ extension PeripheralPlugin {
                           font: .systemFont(ofSize: 11, weight: .regular), color: p.tertiaryText, width: W)
         let fresh = freshness(state: state, palette: p)
         if view.layoutSize != .small {
+            let footerY: CGFloat = view.layoutSize == .large ? 300 : 137
             view.drawSingleLineTruncated(fresh.text,
-                                         in: NSRect(x: pad, y: 137, width: W - pad * 2, height: 16),
+                                         in: NSRect(x: pad, y: footerY, width: W - pad * 2, height: 16),
                                          font: .systemFont(ofSize: 11, weight: .regular),
                                          color: fresh.color)
         }

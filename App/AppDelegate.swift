@@ -3,7 +3,7 @@ import AppKit
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let defaults = UserDefaults.standard
     var controllers: [WidgetController] = []
-    var refreshTimer: Timer?
+    var refreshTimers: [String: Timer] = [:]
 
     // 休眠 / 熄屏 / 锁屏 / 屏保状态：任一为真时暂停定时刷新并释放 Timer
     private var systemSleeping = false
@@ -16,7 +16,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     let launchAgentLabel = "com.usagewidgets.app"
     var launchAgentURL: URL {
-        home.appendingPathComponent("Library/LaunchAgents/\(launchAgentLabel).plist")
+        AppPaths.home.appendingPathComponent("Library/LaunchAgents/\(launchAgentLabel).plist")
     }
 
     var currentTheme: Theme {
@@ -43,20 +43,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         for controller in controllers { controller.show() }
         applyTheme(currentTheme)
 
+        systemSleeping = false
+        displayAsleep = (CGDisplayIsAsleep(CGMainDisplayID()) != 0)
         screenLocked = screenIsLockedNow()
+        screenSaverActive = screenSaverRunningNow()
         registerPowerObservers()
         if updatesPaused {
             log("refresh paused at launch")
         } else {
             for controller in controllers { controller.refresh() }
-            startRefreshTimer()
+            startRefreshTimers()
         }
         log("app launched plugins=\(plugins.map { $0.id }.joined(separator: ",")) theme=\(currentTheme.rawValue) grid=\(gridSnapEnabled)")
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        refreshTimer?.invalidate()
-        refreshTimer = nil
+        invalidateRefreshTimers()
+        NotificationCenter.default.removeObserver(self)
         NSWorkspace.shared.notificationCenter.removeObserver(self)
         DistributedNotificationCenter.default().removeObserver(self)
         saveAllPositions()
@@ -65,6 +68,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: Power / lock coordination
 
     private func registerPowerObservers() {
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(handleScreenParametersChanged),
+            name: NSApplication.didChangeScreenParametersNotification, object: nil
+        )
+
         let wc = NSWorkspace.shared.notificationCenter
         wc.addObserver(self, selector: #selector(handleWillSleep), name: NSWorkspace.willSleepNotification, object: nil)
         wc.addObserver(self, selector: #selector(handleDidWake), name: NSWorkspace.didWakeNotification, object: nil)
@@ -92,15 +100,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return locked.boolValue
     }
 
-    private func startRefreshTimer() {
-        refreshTimer?.invalidate()
-        guard !updatesPaused else { refreshTimer = nil; return }
-        let rt = Timer(timeInterval: 300, repeats: true) { [weak self] _ in
-            guard let self, !self.updatesPaused else { return }
-            self.refreshAll()
+    private func screenSaverRunningNow() -> Bool {
+        !NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.ScreenSaver.Engine").isEmpty
+    }
+
+    private func invalidateRefreshTimers() {
+        for timer in refreshTimers.values { timer.invalidate() }
+        refreshTimers.removeAll()
+    }
+
+    private func startRefreshTimers() {
+        invalidateRefreshTimers()
+        guard !updatesPaused else { return }
+        for controller in controllers {
+            let interval = max(15, controller.plugin.refreshInterval)
+            let pluginID = controller.plugin.id
+            let timer = Timer(timeInterval: interval, repeats: true) { [weak self, weak controller] _ in
+                guard let self, !self.updatesPaused, let controller else { return }
+                controller.refresh()
+            }
+            RunLoop.main.add(timer, forMode: .common)
+            refreshTimers[pluginID] = timer
         }
-        RunLoop.main.add(rt, forMode: .common)
-        refreshTimer = rt
     }
 
     private func mutatePowerState(reason: String, _ mutate: () -> Void) {
@@ -109,18 +130,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let nowPaused = updatesPaused
         guard nowPaused != wasPaused else { return }
         if nowPaused {
-            refreshTimer?.invalidate()
-            refreshTimer = nil
+            invalidateRefreshTimers()
+            for controller in controllers { controller.cancelDragPreview() }
             log("refresh paused (\(reason))")
         } else {
             log("refresh resumed (\(reason))")
             refreshAll()
-            startRefreshTimer()
+            startRefreshTimers()
         }
     }
 
     private func onMain(_ body: @escaping () -> Void) {
         if Thread.isMainThread { body() } else { DispatchQueue.main.async(execute: body) }
+    }
+
+    @objc private func handleScreenParametersChanged() {
+        onMain { [weak self] in
+            guard let self else { return }
+            for controller in self.controllers {
+                controller.ensureVisiblePosition()
+            }
+            log("screen parameters changed; repositioned widgets")
+        }
     }
 
     @objc private func handleWillSleep() {
@@ -135,8 +166,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let self else { return }
             self.mutatePowerState(reason: "system wake") {
                 self.systemSleeping = false
-                self.displayAsleep = false
-                if self.screenIsLockedNow() { self.screenLocked = true }
+                self.displayAsleep = (CGDisplayIsAsleep(CGMainDisplayID()) != 0)
+                self.screenLocked = self.screenIsLockedNow()
+                if !self.screenLocked && !self.screenSaverRunningNow() {
+                    self.screenSaverActive = false
+                }
             }
         }
     }
@@ -153,7 +187,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let self else { return }
             self.mutatePowerState(reason: "display wake") {
                 self.displayAsleep = false
-                if self.screenIsLockedNow() { self.screenLocked = true }
+                self.screenLocked = self.screenIsLockedNow()
+                if !self.screenLocked && !self.screenSaverRunningNow() {
+                    self.screenSaverActive = false
+                }
             }
         }
     }
@@ -168,7 +205,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func handleScreenUnlocked() {
         onMain { [weak self] in
             guard let self else { return }
-            self.mutatePowerState(reason: "screen unlock") { self.screenLocked = false }
+            self.mutatePowerState(reason: "screen unlock") {
+                self.screenLocked = false
+                if !self.screenSaverRunningNow() {
+                    self.screenSaverActive = false
+                }
+            }
         }
     }
 
@@ -223,15 +265,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             .replacingOccurrences(of: ">", with: "&gt;")
     }
 
-    private func runLaunchctl(_ args: [String]) {
+    @discardableResult
+    private func runLaunchctl(_ args: [String]) -> Bool {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/bin/launchctl")
         p.arguments = args
         do {
             try p.run()
             p.waitUntilExit()
+            if p.terminationStatus != 0 {
+                log("launchctl \(args.first ?? "") failed status=\(p.terminationStatus)")
+                return false
+            }
+            return true
         } catch {
             log("launchctl error: \(error.localizedDescription)")
+            return false
         }
     }
 
@@ -250,6 +299,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 <key>ProgramArguments</key>
                 <array>
                     <string>\(xmlEscape(exe))</string>
+                    <string>--launchd</string>
                 </array>
                 <key>RunAtLoad</key>
                 <true/>
@@ -273,8 +323,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 return
             }
             runLaunchctl(["bootout", "gui/\(uid)", launchAgentURL.path])
-            runLaunchctl(["bootstrap", "gui/\(uid)", launchAgentURL.path])
-            log("autostart enabled exe=\(exe)")
+            if runLaunchctl(["bootstrap", "gui/\(uid)", launchAgentURL.path]) {
+                log("autostart enabled exe=\(exe)")
+            } else {
+                log("autostart bootstrap failed exe=\(exe)")
+                let alert = NSAlert()
+                alert.messageText = "开启开机启动失败"
+                alert.informativeText = "无法加载 LaunchAgent（launchctl bootstrap 失败）。配置已写入 \(launchAgentURL.path)，下次登录时可能仍会生效。"
+                alert.runModal()
+            }
         } else {
             runLaunchctl(["bootout", "gui/\(uid)", launchAgentURL.path])
             try? fm.removeItem(at: launchAgentURL)

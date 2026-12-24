@@ -71,8 +71,7 @@ final class WidgetView: NSView {
         onPreview?(target)
     }
 
-    override func mouseUp(with event: NSEvent) {
-        let moved = didDrag
+    func resetDragState() {
         dragStartMouse = nil
         dragStartOrigin = nil
         didDrag = false
@@ -80,6 +79,11 @@ final class WidgetView: NSView {
             isDragging = false
             needsDisplay = true
         }
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        let moved = didDrag
+        resetDragState()
         if moved { onMoveEnded?() }
     }
 
@@ -182,7 +186,7 @@ final class WidgetView: NSView {
             let errFont = NSFont.systemFont(ofSize: 11, weight: .regular)
             let titleFont = NSFont.systemFont(ofSize: layoutSize == .small ? 12 : 13, weight: .medium)
             let hintFont = NSFont.systemFont(ofSize: 11, weight: .regular)
-            let titleText = state.errorText == nil ? "暂时拿不到数据" : "暂时拿不到数据"
+            let titleText = state.errorText == nil ? "暂时拿不到数据" : "更新失败"
             if let err = state.errorText, !err.isEmpty {
                 let errAttrs = centeredWrappedAttributes(font: errFont, color: p.secondaryText)
                 let errH = min(H - 86, ceil((err as NSString).boundingRect(

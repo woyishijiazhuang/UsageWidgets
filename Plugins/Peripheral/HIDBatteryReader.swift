@@ -57,7 +57,8 @@ enum HIDBatteryReader {
                 anySuccess = true
                 devices.append(PeripheralDevice(
                     id: mchoseID, name: "迈从 G75 Pro", kind: "键盘",
-                    percent: reading.percent, charging: reading.charging,
+                    percent: reading.percent,
+                    charging: reading.charging ?? previous[mchoseID]?.charging ?? false,
                     voltageMV: nil, sleeping: false, readingAt: Date()))
             case .failure(let error):
                 if isPermissionError(error) { permissionDenied = true; permissionError = error }
@@ -119,7 +120,36 @@ enum HIDBatteryReader {
 
     private struct MCHOSEReading {
         let percent: Int
-        let charging: Bool
+        let charging: Bool?
+    }
+
+    static func parseMCHOSEReport(_ bytes: [UInt8]) -> (percent: Int, charging: Bool?)? {
+        guard bytes.count >= 2, bytes[0] == 0x13 else { return nil }
+
+        // 标准电量应答 13 4A 01 00 02 <percent> <flags> ...
+        if bytes.count == 20, bytes[1] == 0x4A {
+            guard bytes[2] == 0x01, bytes[3] == 0x00, bytes[4] == 0x02 else { return nil }
+            let sum = bytes[0..<19].reduce(0) { $0 + Int($1) } & 0xFF
+            guard Int(bytes[19]) == sum else { return nil }
+            let percent = Int(bytes[5])
+            guard percent <= 100 else { return nil }
+            let charging = (bytes[6] >> 4) == 1
+            return (percent: percent, charging: charging)
+        }
+
+        // 部分固件/状态会回 13 0A 01 00 04 05 <percent> <flags> 电量通知
+        if bytes[1] == 0x0A, bytes.count >= 7,
+           bytes[2] == 0x01, bytes[3] == 0x00 {
+            if bytes.count == 20 {
+                let sum = bytes[0..<19].reduce(0) { $0 + Int($1) } & 0xFF
+                guard Int(bytes[19]) == sum else { return nil }
+            }
+            let percent = Int(bytes[6])
+            guard percent <= 100 else { return nil }
+            // 通知帧不含可靠充电标志，返回 nil 由上层保留上次状态
+            return (percent: percent, charging: nil)
+        }
+        return nil
     }
 
     private static func readMCHOSE() -> Result<MCHOSEReading, Error>? {
@@ -131,27 +161,8 @@ enum HIDBatteryReader {
         frame[19] = UInt8(frame[0..<19].reduce(0) { $0 + Int($1) } & 0xFF)
 
         return readDevice(vid: 0x3554, pid: 0xFA09, frame: frame, timeout: 0.7) { bytes in
-            guard bytes.count >= 2, bytes[0] == 0x13 else { return nil }
-
-            // 标准电量应答 13 4A 01 00 02 <percent> <flags> ...
-            if bytes.count == 20, bytes[1] == 0x4A {
-                guard bytes[2] == 0x01, bytes[3] == 0x00, bytes[4] == 0x02 else { return nil }
-                let sum = bytes[0..<19].reduce(0) { $0 + Int($1) } & 0xFF
-                guard Int(bytes[19]) == sum else { return nil }
-                let percent = Int(bytes[5])
-                guard percent <= 100 else { return nil }
-                let charging = (bytes[6] >> 4) == 1
-                return MCHOSEReading(percent: percent, charging: charging)
-            }
-
-            // 部分固件/状态会回 13 0A 01 00 04 05 <percent> <flags> 电量通知
-            if bytes[1] == 0x0A, bytes.count >= 7,
-               bytes[2] == 0x01, bytes[3] == 0x00 {
-                let percent = Int(bytes[6])
-                guard percent <= 100 else { return nil }
-                return MCHOSEReading(percent: percent, charging: false)
-            }
-            return nil
+            guard let parsed = parseMCHOSEReport(bytes) else { return nil }
+            return MCHOSEReading(percent: parsed.percent, charging: parsed.charging)
         }
     }
 
@@ -175,13 +186,14 @@ enum HIDBatteryReader {
 
         var foundAnyInterface = false
         var result: Result<T, Error>?
+        var permissionError: Error?
         for device in devices {
             guard let maxOut = property(device, kIOHIDMaxOutputReportSizeKey) as? Int,
                   maxOut >= frame.count else { continue }
             foundAnyInterface = true
             let name = property(device, kIOHIDProductKey) as? String ?? "HID 设备"
             do {
-                let session = try HIDExchangeSession(device: device, product: name)
+                let session = try HIDExchangeSession(device: device, product: name, expectedLength: frame.count)
                 defer { session.close() }
                 for attempt in 0..<2 {
                     try session.send(frame)
@@ -192,10 +204,12 @@ enum HIDBatteryReader {
                 }
                 result = .failure(PeripheralReadError.sendFailed(kIOReturnTimeout))
             } catch {
+                if isPermissionError(error) { permissionError = error }
                 result = .failure(error)
             }
         }
         guard foundAnyInterface else { return nil }
+        if let permissionError { return .failure(permissionError) }
         return result
     }
 
@@ -203,42 +217,68 @@ enum HIDBatteryReader {
         IOHIDDeviceGetProperty(device, key as CFString)
     }
 
+    static func normalizeReportBytes(reportID: UInt32, report: [UInt8], expectedLength: Int) -> [UInt8] {
+        var bytes = report
+        let rid = UInt8(truncatingIfNeeded: reportID)
+        if bytes.count == expectedLength - 1 {
+            bytes.insert(rid, at: 0)
+        } else if bytes.count == expectedLength && bytes.first == rid {
+            // already prefixed with reportID
+        } else if bytes.first != rid {
+            bytes.insert(rid, at: 0)
+        }
+        return bytes
+    }
+
     private final class HIDExchangeSession {
         let device: IOHIDDevice
         let name: String
-        private let buffer = UnsafeMutablePointer<UInt8>.allocate(capacity: 64)
+        let expectedLength: Int
+        private let buffer: UnsafeMutablePointer<UInt8>
         private let runLoop: CFRunLoop
         private let mode = CFRunLoopMode("com.usagewidgets.peripheral.reply" as CFString)
         private var reports: [[UInt8]] = []
         private var closed = false
 
-        init(device: IOHIDDevice, product: String) throws {
-            self.device = device
-            self.name = product
-            self.runLoop = CFRunLoopGetCurrent()!
+        init(device: IOHIDDevice, product: String, expectedLength: Int) throws {
+            guard let rl = CFRunLoopGetCurrent() else {
+                throw PeripheralReadError.openFailed(product, kIOReturnInternalError)
+            }
+            let buf = UnsafeMutablePointer<UInt8>.allocate(capacity: 64)
+            var keepBuffer = false
+            defer {
+                if !keepBuffer {
+                    buf.deallocate()
+                }
+            }
             let res = IOHIDDeviceOpen(device, IOOptionBits(kIOHIDOptionsTypeNone))
             if res == kIOReturnNotPermitted {
-                buffer.deallocate()
                 throw PeripheralReadError.inputMonitoring
             }
             if res == kIOReturnExclusiveAccess {
-                buffer.deallocate()
                 throw PeripheralReadError.exclusiveAccess(product)
             }
             guard res == kIOReturnSuccess else {
-                buffer.deallocate()
                 throw PeripheralReadError.openFailed(product, res)
             }
+            self.device = device
+            self.name = product
+            self.expectedLength = expectedLength
+            self.buffer = buf
+            self.runLoop = rl
+            keepBuffer = true
             IOHIDDeviceRegisterInputReportCallback(device, buffer, 64, { context, _, _, _, reportID, report, length in
                 guard let context else { return }
                 let session = Unmanaged<HIDExchangeSession>.fromOpaque(context).takeUnretainedValue()
-                var bytes = Array(UnsafeBufferPointer(start: report, count: length))
-                let rid = UInt8(truncatingIfNeeded: reportID)
-                if bytes.first != rid { bytes.insert(rid, at: 0) }
+                let raw = Array(UnsafeBufferPointer(start: report, count: length))
+                let bytes = HIDExchangeSession.normalize(reportID: reportID, report: raw, expectedLength: session.expectedLength)
                 session.reports.append(bytes)
             }, Unmanaged.passUnretained(self).toOpaque())
-            CFRunLoopAddCommonMode(runLoop, mode)
-            IOHIDDeviceScheduleWithRunLoop(device, runLoop, CFRunLoopMode.commonModes.rawValue)
+            IOHIDDeviceScheduleWithRunLoop(device, runLoop, mode.rawValue)
+        }
+
+        private static func normalize(reportID: UInt32, report: [UInt8], expectedLength: Int) -> [UInt8] {
+            HIDBatteryReader.normalizeReportBytes(reportID: reportID, report: report, expectedLength: expectedLength)
         }
 
         func send(_ frame: [UInt8]) throws {
@@ -266,8 +306,8 @@ enum HIDBatteryReader {
         func close() {
             guard !closed else { return }
             closed = true
-            IOHIDDeviceRegisterInputReportCallback(device, buffer, 64, nil, Unmanaged.passUnretained(self).toOpaque())
-            IOHIDDeviceUnscheduleFromRunLoop(device, runLoop, CFRunLoopMode.commonModes.rawValue)
+            // 先解除 RunLoop 调度并关闭设备，确保不会再派发回调，最后再释放 buffer
+            IOHIDDeviceUnscheduleFromRunLoop(device, runLoop, mode.rawValue)
             IOHIDDeviceClose(device, IOOptionBits(kIOHIDOptionsTypeNone))
             buffer.deallocate()
         }

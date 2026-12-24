@@ -28,6 +28,7 @@ final class WidgetController: NSObject {
     var cache: WidgetCache?
     var loading = false
     var errorText: String?
+    var errorBrief: String?
     var layoutSize: WidgetSize
     private var menuBoxes: [ClosureBox] = []
 
@@ -166,6 +167,7 @@ final class WidgetController: NSObject {
         let state = PluginRenderState(
             snapshot: cache?.payload,
             errorText: errorText,
+            errorBrief: errorBrief,
             loading: loading,
             fetchedAt: cache?.fetchedAt,
             stale: cache.map { isDataStale($0.fetchedAt) } ?? false
@@ -179,6 +181,7 @@ final class WidgetController: NSObject {
         guard !loading else { return }
         guard plugin.isConfigured() else {
             errorText = plugin.unconfiguredMessage
+            errorBrief = plugin.unconfiguredBrief
             view.needsDisplay = true
             log("plugin=\(plugin.id) not configured")
             return
@@ -195,10 +198,12 @@ final class WidgetController: NSObject {
                     let env = WidgetCache(fetchedAt: Date(), payload: payload)
                     self.cache = env
                     self.errorText = nil
+                    self.errorBrief = nil
                     self.saveCache(env)
                     log("fetch ok plugin=\(self.plugin.id) bytes=\(payload.count)")
                 case .failure(let err):
                     self.errorText = err.localizedDescription
+                    self.errorBrief = self.plugin.briefErrorText(err)
                     log("fetch failed plugin=\(self.plugin.id): \(err.localizedDescription)")
                 }
                 self.view.needsDisplay = true
@@ -216,24 +221,46 @@ final class WidgetController: NSObject {
 
     func setLayoutSize(_ size: WidgetSize) {
         guard plugin.supportedSizes.contains(size), size != layoutSize else { return }
-        cancelSnapAnimation()
-        hidePreview()
+        cancelDragPreview()
         let oldFrame = window.frame
         let topLeft = NSPoint(x: oldFrame.minX, y: oldFrame.maxY)
         defaults.set(size.rawValue, forKey: "plugin.\(plugin.id).size")
         let newSize = NSSize(width: size.width, height: size.height)
         view.layoutSize = size
         layoutSize = size
-        let newRect = NSRect(x: topLeft.x, y: topLeft.y - newSize.height, width: newSize.width, height: newSize.height)
+        let candidateOrigin = NSPoint(x: topLeft.x, y: topLeft.y - newSize.height)
+        let snapped = snappedOrigin(candidateOrigin)
+        let newRect = NSRect(origin: snapped, size: newSize)
         window.setFrame(newRect, display: true)
         previewWindow.setFrame(NSRect(origin: previewWindow.frame.origin, size: newSize), display: false)
         previewView.frame = NSRect(origin: .zero, size: newSize)
         previewView.needsDisplay = true
-        let snapped = snappedOrigin(window.frame.origin)
-        window.setFrameOrigin(snapped)
         savePosition(snapped)
         view.needsDisplay = true
         log("plugin=\(plugin.id) size set to \(size.rawValue)")
+    }
+
+    func cancelDragPreview() {
+        cancelSnapAnimation()
+        hidePreview()
+        view?.resetDragState()
+    }
+
+    func ensureVisiblePosition() {
+        guard window != nil else { return }
+        cancelDragPreview()
+        let current = window.frame.origin
+        let frame = NSRect(origin: current, size: NSSize(width: W, height: H))
+        let visible = NSScreen.screens.contains { $0.visibleFrame.insetBy(dx: -40, dy: -40).intersects(frame) }
+        if visible {
+            let snapped = snappedOrigin(current)
+            if snapped != current {
+                window.setFrameOrigin(snapped)
+                savePosition(snapped)
+            }
+        } else {
+            positionDefault()
+        }
     }
 
     func showPreview(at origin: NSPoint) {
@@ -271,7 +298,9 @@ final class WidgetController: NSObject {
         cancelSnapAnimation()
         guard let screen = NSScreen.main ?? NSScreen.screens.first else { return }
         let vf = screen.visibleFrame
-        let x = vf.maxX - W - 16 - CGFloat(slotIndex) * (W + 16)
+        // 固定槽位步距，避免不同宽度的插件（344 与 164）用各自宽度计算时落到同一位置
+        let pitch = WidgetSize.large.width + 16
+        let x = vf.maxX - W - 16 - CGFloat(slotIndex) * pitch
         window.setFrameOrigin(NSPoint(x: max(vf.minX + 16, x), y: vf.maxY - H - 16))
         saveCurrentPosition()
     }

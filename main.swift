@@ -5,8 +5,9 @@ let others = NSRunningApplication.runningApplications(withBundleIdentifier: "com
     .filter { $0.processIdentifier != myPID }
 
 if !others.isEmpty {
-    if getppid() == 1 {
-        // 由 launchd 拉起（开机自启 / 崩溃重启）：接管前台正在运行的实例，
+    let launchedByAgent = CommandLine.arguments.contains("--launchd")
+    if launchedByAgent {
+        // 由 LaunchAgent 拉起（开机自启 / 崩溃重启）：接管前台正在运行的实例，
         // 这样之后的崩溃才能被 launchd 自动拉起。
         for app in others { app.terminate() }
         let deadline = Date().addingTimeInterval(2.0)
@@ -18,7 +19,7 @@ if !others.isEmpty {
         }
         usleep(200_000)
     } else {
-        // 手动再次打开：保持单实例
+        // 手动再次打开（Finder / open 同样以 PID 1 为父进程）：保持单实例
         exit(0)
     }
 }

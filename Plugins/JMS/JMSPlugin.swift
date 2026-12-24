@@ -64,15 +64,15 @@ final class JMSPlugin: WidgetPlugin {
     override var unconfiguredMessage: String { "尚未配置账号，请在右键菜单「账号设置…」里粘贴订阅链接" }
 
     override func isConfigured() -> Bool {
-        loadConfig() != nil
+        JMSAccount.loadConfig() != nil
     }
 
     override func fetch(previousPayload: Data?, completion: @escaping (Result<Data, Error>) -> Void) {
-        guard let config = loadConfig() else {
+        guard let config = JMSAccount.loadConfig() else {
             completion(.failure(JMSPluginError.notConfigured))
             return
         }
-        fetchUsage(config: config) { result in
+        JMSNetworking.fetchUsage(config: config) { result in
             switch result {
             case .success(let usage):
                 if let data = try? JSONEncoder().encode(usage) {
@@ -89,8 +89,13 @@ final class JMSPlugin: WidgetPlugin {
     override func menuItems(controller: WidgetController) -> [PluginMenuItem] {
         [
             PluginMenuItem(title: "打开 JustMySocks 后台") {
-                let host = loadConfig()?.host ?? "justmysocks6.net"
-                if let url = URL(string: "https://\(host)/members/clientarea.php?action=services") {
+                let host = JMSAccount.loadConfig()?.host ?? "justmysocks6.net"
+                var comps = URLComponents()
+                comps.scheme = "https"
+                comps.host = host
+                comps.path = "/members/clientarea.php"
+                comps.queryItems = [URLQueryItem(name: "action", value: "services")]
+                if let url = comps.url, NetworkSecurity.isAllowedEndpointURL(url) {
                     NSWorkspace.shared.open(url)
                 }
             },
@@ -205,7 +210,7 @@ final class JMSPlugin: WidgetPlugin {
     // MARK: Account settings
 
     private func openAccountSettings(controller: WidgetController?) {
-        let current = loadConfig()
+        let current = JMSAccount.loadConfig()
         let alert = NSAlert()
         alert.messageText = "JustMySocks 账号设置"
         alert.informativeText = "粘贴 JustMySocks 订阅链接即可，App 会自动提取账号信息。后台前缀地址可选，留空会自动尝试可用地址。重置 V2Ray 密码后订阅链接会变化，记得回来更新。"
@@ -270,7 +275,7 @@ final class JMSPlugin: WidgetPlugin {
         guard response == .alertFirstButtonReturn else { return }
 
         let urlString = urlTextView.string.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard parseSubscription(urlString) != nil else {
+        guard JMSAccount.parseSubscription(urlString) != nil else {
             let warn = NSAlert()
             warn.messageText = "订阅链接无效"
             warn.informativeText = "链接里需要包含 service= 和 id= 参数，请从 JustMySocks 后台复制完整的订阅链接。"
@@ -281,7 +286,7 @@ final class JMSPlugin: WidgetPlugin {
         let prefixRaw = prefixField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         var prefixHost: String?
         if !prefixRaw.isEmpty {
-            guard let h = normalizePrefixHost(prefixRaw) else {
+            guard let h = JMSAccount.normalizePrefixHost(prefixRaw) else {
                 let warn = NSAlert()
                 warn.messageText = "前缀地址无效"
                 warn.informativeText = "请填写域名或完整地址，例如 https://justmysocks6.net。"
@@ -291,7 +296,7 @@ final class JMSPlugin: WidgetPlugin {
             prefixHost = h
         }
 
-        guard saveAccountConfig(urlString: urlString, prefixHost: prefixHost) else {
+        guard JMSAccount.saveAccountConfig(urlString: urlString, prefixHost: prefixHost) else {
             let warn = NSAlert()
             warn.messageText = "保存失败"
             warn.informativeText = "无法写入 ~/.config/jms-widget/config.json，请检查目录权限。"

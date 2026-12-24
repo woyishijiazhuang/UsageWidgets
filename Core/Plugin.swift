@@ -18,6 +18,14 @@ class WidgetPlugin {
     /// 是否已完成账号/凭证配置（未配置时宿主显示提示）
     func isConfigured() -> Bool { true }
     var unconfiguredMessage: String { "尚未配置账号" }
+    /// 未配置时在 footer/标题栏显示的一句话摘要
+    var unconfiguredBrief: String { "未配置" }
+
+    /// 把错误转成适合 footer/标题栏的一句话摘要；插件可按自己的错误类型覆盖
+    func briefErrorText(_ error: Error) -> String {
+        let text = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.isEmpty ? "未知错误" : String(text.prefix(12))
+    }
 
     /// 抓取数据，返回插件自己的 Codable payload（Data）
     func fetch(previousPayload: Data?, completion: @escaping (Result<Data, Error>) -> Void) {

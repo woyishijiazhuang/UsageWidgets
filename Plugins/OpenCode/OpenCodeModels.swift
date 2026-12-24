@@ -34,6 +34,7 @@ struct ResolvedCredential {
 struct UserConfig {
     let apiKey: String?
     let server: String
+    let proxy: String?
 }
 
 enum OCFetchError: LocalizedError {
