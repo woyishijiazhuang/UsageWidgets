@@ -1,0 +1,268 @@
+import AppKit
+
+private let peripheralClockFormatter: DateFormatter = {
+    let f = DateFormatter()
+    f.dateFormat = "HH:mm"
+    return f
+}()
+
+private func peripheralClock(_ date: Date) -> String {
+    peripheralClockFormatter.string(from: date)
+}
+
+extension PeripheralPlugin {
+    func renderPeripheral(view: WidgetView, state: PluginRenderState) {
+        let p = palette(for: view.theme)
+        guard let payload = state.snapshot,
+              let snap = try? JSONDecoder().decode(PeripheralSnapshot.self, from: payload) else {
+            view.drawEmptyState(title: displayName, state: state, palette: p)
+            return
+        }
+
+        if snap.devices.isEmpty {
+            if state.loading || state.errorText != nil {
+                view.drawEmptyState(title: displayName, state: state, palette: p)
+            } else {
+                drawNoDevices(view: view, state: state, palette: p)
+            }
+            return
+        }
+
+        let dot = view.statusDotColor(palette: p, loading: state.loading,
+                                      errorText: state.errorText,
+                                      hasSnapshot: true, stale: state.stale)
+        switch view.layoutSize {
+        case .small:
+            drawSmall(snap, state: state, view: view, palette: p, dotColor: dot)
+        case .medium:
+            drawMedium(snap, state: state, view: view, palette: p, dotColor: dot)
+        case .large:
+            drawLarge(snap, state: state, view: view, palette: p, dotColor: dot)
+        }
+    }
+
+    // MARK: Shared helpers
+
+    private func freshness(state: PluginRenderState, palette p: Palette) -> (text: String, color: NSColor) {
+        let t = state.fetchedAt.map(peripheralClock) ?? "--:--"
+        if state.errorText != nil {
+            return ("更新失败 · 上次 \(t)", p.warn)
+        }
+        if state.stale {
+            return ("超过 15 分钟未更新 · \(t)", p.warn)
+        }
+        if state.loading {
+            return ("正在刷新…", p.tertiaryText)
+        }
+        return ("更新于 \(t)", p.tertiaryText)
+    }
+
+    /// 电量条颜色：充电绿、低电量警示、正常用强调色
+    private func barColor(_ device: PeripheralDevice, palette p: Palette) -> NSColor {
+        guard let pct = device.percent else { return p.tertiaryText }
+        if !device.sleeping && device.charging { return p.okDot }
+        if pct <= 15 { return p.danger }
+        if pct <= 30 { return p.warn }
+        return p.accent
+    }
+
+    /// 百分比文字颜色：主数字用前景色，低电量/充电才用状态色
+    private func percentColor(_ device: PeripheralDevice, palette p: Palette) -> NSColor {
+        guard let pct = device.percent else { return p.tertiaryText }
+        if device.sleeping { return p.secondaryText }
+        if device.charging { return p.okDot }
+        if pct <= 15 { return p.danger }
+        if pct <= 30 { return p.warn }
+        return p.primaryText
+    }
+
+    private func percentText(_ device: PeripheralDevice) -> String {
+        device.percent.map { "\($0)%" } ?? "--"
+    }
+
+    private func detailText(_ device: PeripheralDevice) -> String {
+        if device.sleeping {
+            if let pct = device.percent, let at = device.readingAt {
+                return "休眠 · 上次 \(pct)%（\(peripheralClock(at))）"
+            }
+            return "休眠 · 未响应"
+        }
+        var parts = [device.kind, "2.4G"]
+        if let mv = device.voltageMV {
+            parts.append(String(format: "%.2f V", Double(mv) / 1000.0))
+        }
+        if device.charging { parts.append("充电中") }
+        return parts.joined(separator: " · ")
+    }
+
+    private func drawBatteryBar(x: CGFloat, y: CGFloat, width: CGFloat, height: CGFloat,
+                                device: PeripheralDevice, palette p: Palette, view: WidgetView) {
+        let track = NSBezierPath(roundedRect: NSRect(x: x, y: y, width: width, height: height),
+                                 xRadius: height / 2, yRadius: height / 2)
+        p.track.setFill()
+        track.fill()
+        guard let pct = device.percent else { return }
+        let frac = min(max(CGFloat(pct) / 100.0, 0), 1)
+        guard frac > 0 else { return }
+        let fillW = min(width, max(height, width * frac))
+        let fill = NSBezierPath(roundedRect: NSRect(x: x, y: y, width: fillW, height: height),
+                                xRadius: height / 2, yRadius: height / 2)
+        let color = barColor(device, palette: p)
+        (device.sleeping ? color.withAlphaComponent(0.45) : color).setFill()
+        fill.fill()
+    }
+
+    private func drawHeader(title: String, state: PluginRenderState, view: WidgetView,
+                            palette p: Palette, dotColor: NSColor, pad: CGFloat,
+                            titleSize: CGFloat, rightText: String? = nil, rightFontSize: CGFloat = 11) {
+        let W = view.bounds.width
+        dotColor.setFill()
+        NSBezierPath(ovalIn: NSRect(x: pad, y: 16.5, width: 7, height: 7)).fill()
+        view.drawText(title, at: NSPoint(x: pad + 13, y: 12),
+                      font: .systemFont(ofSize: titleSize, weight: .semibold), color: p.primaryText)
+        if let rightText = rightText {
+            view.drawRightText(rightText, rightX: W - pad, y: 13,
+                               font: .systemFont(ofSize: rightFontSize, weight: .regular),
+                               color: p.secondaryText)
+        }
+    }
+
+    // MARK: Small 164×164
+
+    private func drawSmall(_ snap: PeripheralSnapshot, state: PluginRenderState, view: WidgetView,
+                           palette p: Palette, dotColor: NSColor) {
+        let W = view.bounds.width
+        let pad: CGFloat = 14
+        let right = W - pad
+
+        dotColor.setFill()
+        NSBezierPath(ovalIn: NSRect(x: pad, y: 17, width: 7, height: 7)).fill()
+        view.drawText("外设电量", at: NSPoint(x: pad + 12, y: 12),
+                      font: .systemFont(ofSize: 12, weight: .semibold), color: p.primaryText)
+
+        let devices = Array(snap.devices.prefix(2))
+        let rowTops: [CGFloat] = devices.count == 1 ? [64] : [38, 86]
+        for (i, device) in devices.enumerated() {
+            let y = rowTops[i]
+            let nameRect = NSRect(x: pad, y: y, width: W - pad * 2 - 54, height: 16)
+            view.drawSingleLineTruncated(device.name, in: nameRect,
+                                         font: .systemFont(ofSize: 12, weight: .semibold),
+                                         color: p.primaryText)
+            view.drawRightText(percentText(device), rightX: right, y: y - 1.5,
+                               font: .monospacedDigitSystemFont(ofSize: 17, weight: .semibold),
+                               color: percentColor(device, palette: p))
+            drawBatteryBar(x: pad, y: y + 22, width: W - pad * 2, height: 5,
+                           device: device, palette: p, view: view)
+        }
+
+        let fresh = freshness(state: state, palette: p)
+        view.drawSingleLineTruncated(fresh.text,
+                                     in: NSRect(x: pad, y: 137, width: W - pad * 2, height: 16),
+                                     font: .systemFont(ofSize: 11, weight: .regular),
+                                     color: fresh.color)
+    }
+
+    // MARK: Medium 344×164
+
+    private func drawMedium(_ snap: PeripheralSnapshot, state: PluginRenderState, view: WidgetView,
+                            palette p: Palette, dotColor: NSColor) {
+        let W = view.bounds.width
+        let pad: CGFloat = 16
+        let right = W - pad
+
+        dotColor.setFill()
+        NSBezierPath(ovalIn: NSRect(x: pad, y: 16.5, width: 7, height: 7)).fill()
+        view.drawText("外设电量", at: NSPoint(x: pad + 13, y: 12),
+                      font: .systemFont(ofSize: 13, weight: .semibold), color: p.primaryText)
+        let fresh = freshness(state: state, palette: p)
+        view.drawRightText(fresh.text, rightX: right, y: 13,
+                           font: .systemFont(ofSize: 11, weight: .regular), color: fresh.color)
+
+        let devices = Array(snap.devices.prefix(2))
+        let rowTops: [CGFloat] = devices.count == 1 ? [64] : [38, 95]
+        for (i, device) in devices.enumerated() {
+            let y = rowTops[i]
+            let nameRect = NSRect(x: pad, y: y, width: W - pad * 2 - 62, height: 18)
+            view.drawSingleLineTruncated(device.name, in: nameRect,
+                                         font: .systemFont(ofSize: 13.5, weight: .semibold),
+                                         color: p.primaryText)
+            view.drawRightText(percentText(device), rightX: right, y: y - 4,
+                               font: .monospacedDigitSystemFont(ofSize: 22, weight: .semibold),
+                               color: percentColor(device, palette: p))
+
+            let detailRect = NSRect(x: pad, y: y + 21, width: W - pad * 2 - 62, height: 16)
+            view.drawSingleLineTruncated(detailText(device), in: detailRect,
+                                         font: .systemFont(ofSize: 11, weight: .regular),
+                                         color: p.secondaryText)
+
+            drawBatteryBar(x: pad, y: y + 40, width: W - pad * 2, height: 7,
+                           device: device, palette: p, view: view)
+        }
+    }
+
+    // MARK: Large 344×344
+
+    private func drawLarge(_ snap: PeripheralSnapshot, state: PluginRenderState, view: WidgetView,
+                           palette p: Palette, dotColor: NSColor) {
+        let W = view.bounds.width
+        let pad: CGFloat = 16
+        let right = W - pad
+
+        dotColor.setFill()
+        NSBezierPath(ovalIn: NSRect(x: pad, y: 17, width: 7, height: 7)).fill()
+        view.drawText("外设电量", at: NSPoint(x: pad + 13, y: 12),
+                      font: .systemFont(ofSize: 13, weight: .semibold), color: p.primaryText)
+        view.drawRightText("\(snap.devices.count) 台设备", rightX: right, y: 13,
+                           font: .systemFont(ofSize: 11, weight: .regular), color: p.secondaryText)
+
+        let devices = Array(snap.devices.prefix(4))
+        let rowTops: [CGFloat] = devices.count == 1 ? [122] : [44, 174]
+        for (i, device) in devices.enumerated() {
+            let y = rowTops[i]
+            let nameRect = NSRect(x: pad, y: y, width: W - pad * 2 - 92, height: 22)
+            view.drawSingleLineTruncated(device.name, in: nameRect,
+                                         font: .systemFont(ofSize: 16, weight: .semibold),
+                                         color: p.primaryText)
+            view.drawRightText(percentText(device), rightX: right, y: y - 10,
+                               font: .monospacedDigitSystemFont(ofSize: 36, weight: .bold),
+                               color: percentColor(device, palette: p))
+            view.drawText(detailText(device), at: NSPoint(x: pad, y: y + 25),
+                          font: .systemFont(ofSize: 12, weight: .regular), color: p.secondaryText)
+            drawBatteryBar(x: pad, y: y + 54, width: W - pad * 2, height: 9,
+                           device: device, palette: p, view: view)
+
+            if i == 0, devices.count > 1 {
+                p.divider.setFill()
+                NSRect(x: pad, y: y + 84, width: W - pad * 2, height: 1).fill()
+            }
+        }
+
+        let fresh = freshness(state: state, palette: p)
+        view.drawText(fresh.text, at: NSPoint(x: pad, y: 300),
+                      font: .systemFont(ofSize: 11, weight: .regular), color: fresh.color)
+    }
+
+    // MARK: Empty state
+
+    private func drawNoDevices(view: WidgetView, state: PluginRenderState, palette p: Palette) {
+        let W = view.bounds.width
+        let H = view.bounds.height
+        let pad: CGFloat = view.layoutSize == .small ? 14 : 16
+
+        let dot = view.statusDotColor(palette: p, loading: false, errorText: state.errorText,
+                                      hasSnapshot: true, stale: state.stale)
+        drawHeader(title: "外设电量", state: state, view: view, palette: p,
+                   dotColor: dot, pad: pad, titleSize: view.layoutSize == .small ? 12 : 13)
+        view.drawCentered("未检测到受支持的外设", y: H / 2 - 16,
+                          font: .systemFont(ofSize: 13, weight: .medium), color: p.primaryText, width: W)
+        view.drawCentered("请连接 ATK / 迈从 2.4G 接收器", y: H / 2 + 6,
+                          font: .systemFont(ofSize: 11, weight: .regular), color: p.tertiaryText, width: W)
+        let fresh = freshness(state: state, palette: p)
+        if view.layoutSize != .small {
+            view.drawSingleLineTruncated(fresh.text,
+                                         in: NSRect(x: pad, y: 137, width: W - pad * 2, height: 16),
+                                         font: .systemFont(ofSize: 11, weight: .regular),
+                                         color: fresh.color)
+        }
+    }
+}

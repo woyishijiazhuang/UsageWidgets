@@ -1,0 +1,18 @@
+import Foundation
+
+/// 单个外设的电量快照
+struct PeripheralDevice: Codable {
+    let id: String
+    let name: String
+    let kind: String
+    var percent: Int?
+    var charging: Bool
+    var voltageMV: Int?
+    var sleeping: Bool
+    var readingAt: Date?
+}
+
+/// 外设电量插件的完整快照
+struct PeripheralSnapshot: Codable {
+    var devices: [PeripheralDevice]
+}
