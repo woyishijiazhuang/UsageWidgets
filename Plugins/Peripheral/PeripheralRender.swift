@@ -94,7 +94,7 @@ extension PeripheralPlugin {
             }
             return "休眠 · 未响应"
         }
-        var parts = [device.kind, "2.4G"]
+        var parts = [device.kind, device.connection ?? "2.4G"]
         if let mv = device.voltageMV {
             parts.append(String(format: "%.2f V", Double(mv) / 1000.0))
         }
@@ -280,7 +280,8 @@ extension PeripheralPlugin {
                    dotColor: dot, pad: pad, titleSize: view.layoutSize == .small ? 12 : 13)
         view.drawCentered("未检测到受支持的外设", y: H / 2 - 16,
                           font: .systemFont(ofSize: 13, weight: .medium), color: p.primaryText, width: W)
-        view.drawCentered("请连接 ATK / 迈从 2.4G 接收器", y: H / 2 + 6,
+        view.drawCentered(view.layoutSize == .small ? "请连接 ATK / 迈从外设" : "请连接 ATK / 迈从 2.4G 接收器或 USB 线",
+                          y: H / 2 + 6,
                           font: .systemFont(ofSize: 11, weight: .regular), color: p.tertiaryText, width: W)
         let fresh = freshness(state: state, palette: p)
         if view.layoutSize != .small {

@@ -366,6 +366,51 @@ private func testHID() {
     let atkPayload = Array(atk.dropFirst())
     checkEqual(HIDBatteryReader.normalizeReportBytes(reportID: 0x08, report: atkPayload, expectedLength: 17), atk,
                "HID normalize ATK report")
+
+    // ATK 蜻蜓 A9 USB 有线（373B:1116，ATK A9 2.0 NK）实机应答：08 04 00 00 00 02 63 01 10 61 ... 72
+    let wiredATK: [UInt8] = [0x08, 0x04, 0x00, 0x00, 0x00, 0x02, 0x63, 0x01, 0x10, 0x61,
+                             0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x72]
+    let wiredATKParsed = HIDBatteryReader.parseATKReport(wiredATK)
+    check(wiredATKParsed?.percent == 99, "ATK wired percent")
+    check(wiredATKParsed?.charging == true, "ATK wired charging flag")
+    check(wiredATKParsed?.millivolts == 4193, "ATK wired millivolts")
+    var badWiredATK = wiredATK
+    badWiredATK[16] = 0
+    check(HIDBatteryReader.parseATKReport(badWiredATK) == nil, "ATK wired bad checksum rejected")
+
+    // 迈从 G75 Pro USB 有线（258A:010C）: 06 87 00 00 01 00 02 00 <percent> <flags>
+    var wiredReply = [UInt8](repeating: 0, count: 10)
+    wiredReply[0] = 0x06
+    wiredReply[1] = 0x87
+    wiredReply[4] = 0x01
+    wiredReply[6] = 0x02
+    wiredReply[8] = 64
+    wiredReply[9] = 0x10 // 高 4 位 chargeStatus == 1 → 充电中
+    let wiredParsed = HIDBatteryReader.parseMCHOSEWiredReport(wiredReply)
+    check(wiredParsed?.percent == 64, "MCHOSE wired percent")
+    check(wiredParsed?.charging == true, "MCHOSE wired charging flag")
+
+    wiredReply[9] = 0x00
+    check(HIDBatteryReader.parseMCHOSEWiredReport(wiredReply)?.charging == false, "MCHOSE wired not charging")
+
+    wiredReply[8] = 101
+    check(HIDBatteryReader.parseMCHOSEWiredReport(wiredReply) == nil, "MCHOSE wired percent > 100 rejected")
+
+    wiredReply[8] = 64
+    wiredReply[1] = 0x4A
+    check(HIDBatteryReader.parseMCHOSEWiredReport(wiredReply) == nil, "MCHOSE wired wrong command rejected")
+    wiredReply[1] = 0x87
+    check(HIDBatteryReader.parseMCHOSEWiredReport(Array(wiredReply.prefix(9))) == nil, "MCHOSE wired short reply rejected")
+
+    let wiredRequest = HIDBatteryReader.mchoseWiredRequestFrame()
+    check(wiredRequest.count == 520, "MCHOSE wired request length 520")
+    checkEqual(Array(wiredRequest.prefix(8)), [0x06, 0x87, 0x00, 0x00, 0x01, 0x00, 0x02, 0x00],
+               "MCHOSE wired request header")
+
+    // 旧缓存（无 connection 字段）兼容解码
+    let legacyJSON = #"{"devices":[{"id":"mchose-g75pro","name":"迈从 G75 Pro","kind":"键盘","percent":64,"charging":true,"sleeping":false}]}"#
+    let legacy = try? JSONDecoder().decode(PeripheralSnapshot.self, from: Data(legacyJSON.utf8))
+    check(legacy?.devices.first?.connection == nil, "legacy cache without connection decodes")
 }
 
 testForecast()

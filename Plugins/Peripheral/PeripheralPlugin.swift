@@ -12,7 +12,7 @@ final class PeripheralPlugin: WidgetPlugin {
     override var supportedSizes: [WidgetSize] { [.small, .medium, .large] }
     override var defaultSize: WidgetSize { .medium }
     override var refreshInterval: TimeInterval { 300 }
-    override var unconfiguredMessage: String { "未检测到受支持的无线外设" }
+    override var unconfiguredMessage: String { "未检测到受支持的外设" }
 
     override func briefErrorText(_ error: Error) -> String {
         if let err = error as? PeripheralReadError {

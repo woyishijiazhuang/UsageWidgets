@@ -12,6 +12,8 @@ struct PeripheralDevice: Codable {
     var readingAt: Date?
     /// 读取失败原因（如被独占、休眠或未响应）；nil 表示读取正常
     var errorNote: String? = nil
+    /// 连接方式（如 "2.4G" / "USB"）；nil 时渲染按 "2.4G" 处理，兼容旧缓存
+    var connection: String? = nil
 }
 
 /// 外设电量插件的完整快照
