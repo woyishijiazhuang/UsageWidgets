@@ -37,6 +37,13 @@ final class PeripheralPlugin: WidgetPlugin {
         DispatchQueue.global(qos: .userInitiated).async {
             do {
                 let snapshot = try HIDBatteryReader.readAll(previous: previous)
+                let summary = snapshot.devices.map { d -> String in
+                    let pct = d.percent.map { "\($0)%" } ?? "nil"
+                    let mv = d.voltageMV.map { " \($0)mV" } ?? ""
+                    let err = d.errorNote.map { " err=\($0)" } ?? ""
+                    return "\(d.id)[\(d.connection ?? "?")] \(pct) charging=\(d.charging)\(mv)\(err)"
+                }.joined(separator: "; ")
+                log("peripheral snapshot: \(summary)")
                 let data = try JSONEncoder().encode(snapshot)
                 completion(.success(data))
             } catch {
