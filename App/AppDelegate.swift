@@ -4,6 +4,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let defaults = UserDefaults.standard
     var controllers: [WidgetController] = []
     var refreshTimers: [String: Timer] = [:]
+    private var screenValidationWork: DispatchWorkItem?
+    private var screenRecheckWork: DispatchWorkItem?
 
     // 休眠 / 熄屏 / 锁屏 / 屏保状态：任一为真时暂停定时刷新并释放 Timer
     private var systemSleeping = false
@@ -57,14 +59,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             startRefreshTimers()
         }
         log("app launched plugins=\(plugins.map { $0.id }.joined(separator: ",")) theme=\(currentTheme.rawValue) grid=\(gridSnapEnabled)")
+        // 登录启动时显示器模式可能还没稳定：稍后按保存的布局再校验一次（不会写入新位置）
+        scheduleScreenValidation(reason: "launch settle", delay: 1.0)
     }
 
     func applicationWillTerminate(_ notification: Notification) {
         invalidateRefreshTimers()
+        screenValidationWork?.cancel()
+        screenRecheckWork?.cancel()
         NotificationCenter.default.removeObserver(self)
         NSWorkspace.shared.notificationCenter.removeObserver(self)
         DistributedNotificationCenter.default().removeObserver(self)
-        saveAllPositions()
     }
 
     // MARK: Power / lock coordination
@@ -139,6 +144,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             log("refresh resumed (\(reason))")
             refreshAll()
             startRefreshTimers()
+            // 锁屏 / 熄屏期间显示器可能换过分辨率或排列，恢复后按保存的布局重新校验
+            scheduleScreenValidation(reason: "resume after \(reason)", delay: 0.5)
         }
     }
 
@@ -148,12 +155,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func handleScreenParametersChanged() {
         onMain { [weak self] in
-            guard let self else { return }
-            for controller in self.controllers {
-                controller.ensureVisiblePosition()
-            }
-            log("screen parameters changed; repositioned widgets")
+            self?.scheduleScreenValidation(reason: "screen parameters changed")
         }
+    }
+
+    /// 唤醒 / 锁屏 / 显示器切换模式时系统会连续发多条屏幕参数通知，合并后再校验；
+    /// 校验只把窗口移到合适位置（或临时停靠），绝不覆盖用户保存的布局。
+    private func scheduleScreenValidation(reason: String, delay: TimeInterval = 0.35) {
+        screenValidationWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.screenValidationWork = nil
+            guard !self.updatesPaused else { return }
+            self.validateWidgetPositions(reason: reason)
+            // 显示器唤醒时可能先从临时模式亮起再切回桌面模式，稍后再校验一次兜底
+            self.screenRecheckWork?.cancel()
+            let recheck = DispatchWorkItem { [weak self] in
+                guard let self, !self.updatesPaused else { return }
+                self.validateWidgetPositions(reason: "screen settled")
+            }
+            self.screenRecheckWork = recheck
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: recheck)
+        }
+        screenValidationWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
+    private func validateWidgetPositions(reason: String) {
+        for controller in controllers { controller.ensureVisiblePosition() }
+        log("widget positions validated (\(reason))")
     }
 
     @objc private func handleWillSleep() {
@@ -235,12 +265,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         for controller in controllers { controller.refresh() }
     }
 
-    func saveAllPositions() {
-        for controller in controllers { controller.saveCurrentPosition() }
-    }
-
     func quitAll() {
-        saveAllPositions()
         NSApp.terminate(nil)
     }
 

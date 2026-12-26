@@ -1,4 +1,5 @@
 import Foundation
+import CoreGraphics
 
 private var passed = 0
 private var failed = 0
@@ -23,6 +24,16 @@ private func checkEqual<T: Equatable>(_ actual: T, _ expected: T, _ name: String
 
 private func approx(_ a: Double, _ b: Double, tolerance: Double = 1e-6) -> Bool {
     a.isFinite && b.isFinite && abs(a - b) <= tolerance
+}
+
+private func checkPoint(_ actual: CGPoint, _ expected: CGPoint, _ name: String) {
+    if approx(Double(actual.x), Double(expected.x), tolerance: 1e-4)
+        && approx(Double(actual.y), Double(expected.y), tolerance: 1e-4) {
+        passed += 1
+    } else {
+        failed += 1
+        print("FAIL: \(name) — got (\(actual.x), \(actual.y)), expected (\(expected.x), \(expected.y))")
+    }
 }
 
 private let utcCalendar: Calendar = {
@@ -413,11 +424,77 @@ private func testHID() {
     check(legacy?.devices.first?.connection == nil, "legacy cache without connection decodes")
 }
 
+// MARK: - Widget layout
+
+private func testWidgetLayout() {
+    let large = CGSize(width: 344, height: 344)
+    let medium = CGSize(width: 344, height: 164)
+    // 正常桌面：2560×1440，顶部菜单栏 + 底部 Dock
+    let normalScreen = CGRect(x: 0, y: 67, width: 2560, height: 1343)
+    // 唤醒瞬间显示器短暂切到 1080p 的可用区域
+    let wake1080 = CGRect(x: 0, y: 0, width: 1920, height: 1080)
+    let wake1050 = CGRect(x: 0, y: 0, width: 1920, height: 1050)
+
+    let openCode = CGPoint(x: 376, y: 1050)
+    let peripheral = CGPoint(x: 736, y: 1050)
+    let jms = CGPoint(x: 736, y: 1230)
+
+    // 唤醒时临时低分辨率下，原位置不能被当成“仍在屏幕内”去贴边（旧实现会因此写回 690/870）
+    for (name, origin, size) in [("opencode", openCode, large), ("peripheral", peripheral, medium), ("jms", jms, medium)] {
+        let frame = CGRect(origin: origin, size: size)
+        check(WidgetLayout.visibility(of: frame, visibleFrames: [wake1080]) < WidgetLayout.minVisibleFraction,
+              "\(name) is offscreen on transient 1080p wake screen")
+        check(WidgetLayout.visibility(of: frame, visibleFrames: [wake1050]) < WidgetLayout.minVisibleFraction,
+              "\(name) is offscreen on transient 1050-high wake screen")
+    }
+
+    // 回到 2560×1440 后按保存位置精确恢复，网格吸附不改变已保存坐标
+    checkPoint(WidgetLayout.snappedOrigin(openCode, size: large, visibleFrames: [normalScreen], gridEnabled: true), openCode,
+               "opencode restored exactly after wake mode returns")
+    checkPoint(WidgetLayout.snappedOrigin(peripheral, size: medium, visibleFrames: [normalScreen], gridEnabled: true), peripheral,
+               "peripheral restored exactly after wake mode returns")
+    checkPoint(WidgetLayout.snappedOrigin(jms, size: medium, visibleFrames: [normalScreen], gridEnabled: true), jms,
+               "jms restored exactly after wake mode returns")
+
+    check(approx(Double(WidgetLayout.visibility(of: CGRect(origin: openCode, size: large), visibleFrames: [normalScreen])), 1.0),
+          "frame fully inside visible frame is 100% visible")
+
+    // Dock 出现导致可用区域变小：仍算可见，可临时贴边，但保存坐标不被改写
+    let shorterScreen = CGRect(x: 0, y: 67, width: 2560, height: 1293)
+    check(WidgetLayout.visibility(of: CGRect(origin: jms, size: medium), visibleFrames: [shorterScreen]) >= WidgetLayout.minVisibleFraction,
+          "mostly visible frame stays restorable when dock margin changes")
+    let clamped = WidgetLayout.snappedOrigin(jms, size: medium, visibleFrames: [shorterScreen], gridEnabled: true)
+    check(clamped.y <= shorterScreen.maxY - medium.height - WidgetLayout.screenMargin + 0.001,
+          "snapped origin stays inside visible frame")
+    checkPoint(jms, CGPoint(x: 736, y: 1230), "saved desired origin is not mutated by snapping")
+
+    // 副屏断开：期望位置不可见；副屏回来后视为完全可见
+    let secondScreen = CGRect(x: 2560, y: 0, width: 1920, height: 1080)
+    let onSecond = CGRect(x: 2700, y: 600, width: 344, height: 164)
+    checkEqual(WidgetLayout.visibility(of: onSecond, visibleFrames: [normalScreen]), 0, "second-screen frame is not visible alone")
+    check(approx(Double(WidgetLayout.visibility(of: onSecond, visibleFrames: [normalScreen, secondScreen])), 1.0),
+          "second-screen frame is fully visible once screen returns")
+
+    // 默认槽位：三个插件在右上角逐个向左排开，且都在可用区域内
+    let slot0 = WidgetLayout.defaultSlotOrigin(size: medium, slotIndex: 0, visibleFrame: normalScreen, gridEnabled: true)
+    let slot1 = WidgetLayout.defaultSlotOrigin(size: large, slotIndex: 1, visibleFrame: normalScreen, gridEnabled: true)
+    let slot2 = WidgetLayout.defaultSlotOrigin(size: medium, slotIndex: 2, visibleFrame: normalScreen, gridEnabled: true)
+    check(slot0.x > slot1.x && slot1.x > slot2.x, "default slots do not overlap horizontally")
+    checkPoint(slot0, CGPoint(x: 2200, y: 1230), "slot 0 default origin")
+    checkPoint(slot1, CGPoint(x: 1816, y: 1050), "slot 1 default origin")
+    checkPoint(slot2, CGPoint(x: 1456, y: 1230), "slot 2 default origin")
+    for (origin, size) in [(slot0, medium), (slot1, large), (slot2, medium)] {
+        let frame = CGRect(origin: origin, size: size)
+        check(normalScreen.contains(frame), "default slot frame stays inside visible frame")
+    }
+}
+
 testForecast()
 testJMS()
 testOpenCodeParsing()
 testNetworkSecurity()
 testHID()
+testWidgetLayout()
 
 print("UsageWidgets tests: \(passed) passed, \(failed) failed")
 if failed > 0 { exit(1) }

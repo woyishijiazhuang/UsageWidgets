@@ -9,6 +9,8 @@ trap 'rm -rf "$TMP"' EXIT
 swiftc -O -swift-version 5 \
     Tests/main.swift \
     Core/Logging.swift \
+    Core/Models.swift \
+    Core/WidgetLayout.swift \
     Core/Network.swift \
     Plugins/OpenCode/OpenCodeModels.swift \
     Plugins/OpenCode/OpenCodeForecast.swift \
