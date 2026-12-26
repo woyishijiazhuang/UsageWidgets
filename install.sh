@@ -7,6 +7,13 @@ DEST="$HOME/Applications/UsageWidgets.app"
 LA="$HOME/Library/LaunchAgents/com.usagewidgets.app.plist"
 LABEL="com.usagewidgets.app"
 UID_NUM="$(id -u)"
+LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+
+register_installed_app() {
+    if [ -x "$LSREGISTER" ]; then
+        "$LSREGISTER" -f "$DEST" >/dev/null 2>&1 || true
+    fi
+}
 
 xml_escape() {
     printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'
@@ -66,7 +73,8 @@ build_and_install() {
     mkdir -p "$HOME/Applications"
     stop_running
     rm -rf "$DEST"
-    cp -R dist/UsageWidgets.app "$DEST"
+    cp -R .build/UsageWidgets.app "$DEST"
+    register_installed_app
     if [ "$had_autostart" = "1" ]; then
         write_launch_agent
         launchctl bootstrap "gui/$UID_NUM" "$LA"
@@ -88,7 +96,8 @@ case "${1:-install}" in
             mkdir -p "$HOME/Applications"
             stop_running
             rm -rf "$DEST"
-            cp -R dist/UsageWidgets.app "$DEST"
+            cp -R .build/UsageWidgets.app "$DEST"
+            register_installed_app
         fi
         write_launch_agent
         launchctl bootout "gui/$UID_NUM" "$LA" 2>/dev/null || true

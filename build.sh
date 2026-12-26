@@ -4,7 +4,8 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 APP_NAME="UsageWidgets"
-DIST="dist"
+# 产物放隐藏目录，避免 Spotlight / LaunchServices 把构建产物当成第二个已安装应用（否则“打开方式”/启动台会出现重复图标）
+DIST=".build"
 APP="$DIST/$APP_NAME.app"
 
 rm -rf "$APP"
@@ -72,6 +73,12 @@ swiftc -O -swift-version 5 \
 echo "==> 临时签名（固定 identifier 级 designated requirement，避免每次重编译后丢失输入监控权限）"
 if ! codesign --force --sign - --requirements '=designated => identifier "com.usagewidgets.app"' "$APP" >/dev/null; then
     echo "警告: codesign 失败，重新编译后可能需要重新授予输入监控权限" >&2
+fi
+
+# 确保构建产物不留在 LaunchServices 注册表里，只有 ~/Applications 下的安装副本对外可见
+LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+if [ -x "$LSREGISTER" ]; then
+    "$LSREGISTER" -u "$(pwd)/$APP" >/dev/null 2>&1 || true
 fi
 
 echo "==> 构建完成: $(pwd)/$APP"
